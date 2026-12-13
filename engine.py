@@ -374,6 +374,12 @@ def parse_stmt(text):
     return parse_location(loc), [parse_modifier(m) for m in split_modifiers(mods)], unquote(color)
 
 
+def is_empty(definition):
+    """True for location:: - an object with nothing to draw."""
+    parts = split_outside_quotes(definition, ":")
+    return len(parts) == 3 and not parts[1].strip() and not parts[2].strip()
+
+
 def text_of(mods):
     """The string if a statement's shape is text(...), else None."""
     if not any(name == "text" for name, _ in mods):
@@ -648,13 +654,13 @@ class Print:
 
 
 class SceneObject:
-    """What shapes and text have in common: a named sprite that commands act on.
+    """What every object has in common: a name, a position and commands.
 
     Subclasses set self.size (width, height).
     """
 
     def __init__(self, renderer, sprite, x, y):
-        self.renderer, self.sprite = renderer, sprite
+        self.renderer, self.sprite = renderer, sprite  # the sprite is None for an EmptyObject
         self.x, self.y = x, y
         self.drawn_at = (x, y)
         self.color = None
@@ -689,7 +695,8 @@ class SceneObject:
             self.set_collider(old.collider)
         self.colliders = old.colliders
         self.prints = old.prints
-        self.colors = old.colors
+        if not isinstance(self, EmptyObject):
+            self.colors = old.colors
         self.moves = old.moves
         if isinstance(self, TextObject):
             self.texts = old.texts
@@ -761,7 +768,8 @@ class SceneObject:
         pos = (round(self.x), round(self.y))
         if pos != self.drawn_at:
             self.drawn_at = pos
-            self.sprite.move(*pos)
+            if self.sprite:
+                self.sprite.move(*pos)
 
 
 class GameObject(SceneObject):
@@ -795,12 +803,23 @@ class TextObject(SceneObject):
             self.measure()
 
 
+class EmptyObject(SceneObject):
+    """An object with nothing to draw, just a point that can move, collide and run commands."""
+
+    size = (0, 0)
+
+    def __init__(self, renderer, loc):
+        super().__init__(renderer, None, *loc)
+
+
 # ---- Commands ----
 # Each command_ function runs a command now, or stores it on the object to be checked every
 # frame. Stored expressions are worked out here too, just so their errors show at load.
 
 def command_color(obj, condition, color):
     parse_color(color)  # raises an error for unknown colors
+    if isinstance(obj, EmptyObject):
+        raise ValueError("an empty object has nothing to color")
     if condition:
         obj.colors.append((condition, color))
     else:
@@ -950,7 +969,9 @@ class ScriptRunner:
         if color:
             parse_color(color)  # check it before anything is created or replaced
         text = text_of(mods)
-        if text is None:
+        if is_empty(definition):
+            obj = EmptyObject(self.renderer, loc)
+        elif text is None:
             # Keep off-screen parts; it may move on screen.
             obj = GameObject(self.renderer, cells(loc, mods, clip=False))
         else:
@@ -960,11 +981,15 @@ class ScriptRunner:
         if old:
             obj.take_over(old)
             GRID.remove(old)
-            self.renderer.remove(old.sprite)
+            if old.sprite:
+                self.renderer.remove(old.sprite)
         if color:
             obj.set_color(color)
         if old and old.texts and not isinstance(obj, TextObject):
-            raise ValueError(f'"{name}" is now a shape, so its set_text commands were removed')
+            kind = "empty" if isinstance(obj, EmptyObject) else "a shape"
+            raise ValueError(f'"{name}" is now {kind}, so its set_text commands were removed')
+        if old and old.colors and isinstance(obj, EmptyObject):
+            raise ValueError(f'"{name}" is now empty, so its color commands were removed')
 
     def command_object(self, name, action_text):
         obj = OBJECTS.get(name.lower())

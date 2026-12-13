@@ -3,6 +3,7 @@ stmt : paint | objdef | objcmd | import
 import : "import" name "from" file        (file: a script's name without .gs)
 paint : location (":" (modifier (',' modifier)*) ":")? color
 objdef : "obj" name "=" location (":" (modifier (',' modifier)*))? ":" color?
+       | "obj" name "=" location "::"        (an empty object)
 objcmd : name ":" (action | branch | "[" branch+ "]")
 branch : "[" condition "]" action
 action : color | command
@@ -30,6 +31,8 @@ Several shapes with commas between them combine into one: radius(20), line(50, x
 Defining an object again replaces its shape and location, but keeps its collider and commands.
 It also keeps its color unless the new line gives one. (Turning text into a shape, or the other way, resets the color.)
 An object is invisible until it is given a color, except text, which starts out white. Modifiers aren't allowed on object commands.
+'obj "x" = (0, 0)::' makes an empty object: it has a position but nothing to draw. It can move, have a
+collider and run any command except colors and set_text.
 'move' slides the object: speed in pixels per second (negative goes the other way),
 axis is x or y, time in seconds.
 A command with a [condition] is checked every frame and only runs while the condition is true.

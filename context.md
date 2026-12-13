@@ -39,6 +39,7 @@ import "fps_counter" from fps_counter
 | Feature | Syntax | Worth knowing |
 |---|---|---|
 | Objects | `obj Name = location:modifiers:color` | The color is optional, but the colon before it isn't. Shapes are invisible until colored. |
+| Empty object | `obj Name = location::` | A position with nothing to draw. Can move, collide and run commands, but not be colored. |
 | Painting | `location:modifiers:color` | Draws on the background without making an object. |
 | Circle | `radius(r)` | `r` is a radius, so `radius(20)` is about 40 pixels wide. With an axis it makes a line. |
 | Rectangle | `rect(width, height)` | Full sizes, centered on the location. |

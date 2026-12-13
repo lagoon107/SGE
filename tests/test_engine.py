@@ -384,6 +384,35 @@ class Objects(EngineTest):
                                            "obj p = (0,0):radius(5):red"))
         self.assertEqual((self.obj("p").color, self.renderer.texts), ("red", []))
 
+    def test_empty_object(self):
+        self.assertEqual(self.load(
+            'obj "x" = (0, 0)::\nx:create_collider(BOX, 10, 10)\nx:move(100, x, DELTA)\n'
+            "obj wall = (20,0):rect(10,10):red\nwall:create_collider(BOX, 10, 10)\n"
+            'x:[is_collided_with("wall")]print("hit")\nobj far = MIDDLE : : // nothing'), "")
+        self.assertEqual(self.obj("x").center(), (0, 0))
+        self.assertEqual((self.obj("far").x, len(self.renderer.shapes)), (400, 1))
+        self.assertEqual((self.pixel(0, 0), self.pixel(400, 400)), ((0, 0, 0), (0, 0, 0)))
+        self.assertEqual(self.frames(3, dt=0.08), "")
+        self.assertEqual((self.obj("x").x, self.out.getvalue()), (24, "hit\n"))
+
+    def test_empty_object_errors(self):
+        for line, message in {"x:red": "an empty object has nothing to color",
+                              "x:[is_pressed(W)]red": "an empty object has nothing to color",
+                              'x:set_text("a")': "set_text only works on objects made with text()",
+                              }.items():
+            self.assertLoadError("obj x = (0,0)::\n" + line, "a.gs:2: " + message)
+
+    def test_redefining_empty_objects(self):
+        self.assertEqual(self.load("obj x = (0,0)::\nx:move(10, x, DELTA)\n"
+                                   "obj x = (5,5):radius(3):red"), "")
+        self.assertEqual((len(self.obj("x").moves), self.pixel(5, 5)), (1, (255, 0, 0)))
+        self.assertEqual(self.load("obj x = (5,5):radius(3):red\nobj x = (5,5)::"), "")
+        self.assertEqual(self.pixel(5, 5), (0, 0, 0))
+        self.assertIn("color commands were removed", self.load(
+            "obj x = (5,5):red\nx:[is_pressed(W)]blue\nobj x = (5,5)::"))
+        engine.PRESSED.add("w")
+        self.assertEqual(self.frames(), "")
+
     def test_bad_color_creates_nothing(self):
         self.load("obj k = (0,0):red\nobj p = (0,0):blu\nobj k = (0,0):radius(9):blu")
         self.assertEqual((list(engine.OBJECTS), self.obj("k").size), (["k"], (0, 0)))
