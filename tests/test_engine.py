@@ -349,6 +349,21 @@ class Definitions(EngineTest):
         self.frames()
         self.assertEqual(self.out.getvalue(), "w\n")
 
+    def test_positions(self):
+        self.assertEqual(self.load(
+            'obj t = (0,0):text(""):\nt:set_text(x("late") + "," + y(late))\n'
+            "obj late = (100, 50):radius(20), line(60, x):\nlate:move(10, x, 1)\n"
+            'obj "Big Guy" = (x(late) + 5, y(late)):rect(4, 4):\nvar who:"Big Guy"\n'
+            'print(x(who) + "," + y("big guy"))\nfunc right_of(x, y)\nret x(x) > x(y)\nendfunc\n'
+            "[right_of(late, who)]print(passed)"), "")
+        self.assertEqual(self.out.getvalue(), "105,50\n")
+        self.assertEqual(self.frames(20, dt=0.1), "")
+        self.assertEqual((self.obj("t").text, self.out.getvalue()), ("110,50", "105,50\npassed\n"))
+        self.assertLoadError("print(x())", "a.gs:1: x needs (object name)")
+        self.assertLoadError("print(y(nope))", 'a.gs:1: no object named "nope"')
+        self.assertEqual(self.load("[x(nope) > 5]print(a)"), "")
+        self.assertEqual(self.frames(2), 'a.gs:1: no object named "nope"')
+
     def test_mouse_buttons(self):
         self.assertEqual(self.load(
             'var fire:RMB\nfunc held(b)\nret is_mb_pressed(b)\nendfunc\n'

@@ -903,6 +903,7 @@ class SceneObject(CommandRunner):
         super().__init__()
         self.renderer, self.sprite = renderer, sprite  # the sprite is None for an EmptyObject
         self.x, self.y = x, y
+        self.offset = {"x": 0, "y": 0}  # from x, y to the location scripts gave it
         self.drawn_at = (x, y)
         self.color = None
         self.collider = None
@@ -1063,6 +1064,19 @@ def is_mb_pressed(obj, args):
     return button.lower() in PRESSED
 
 
+def position(axis, obj, args):
+    """Where an object is now, as a script would write its location."""
+    name = args[0].word(obj) if len(args) == 1 else ""
+    if not name:
+        raise ValueError(f"{axis} needs (object name)")
+    target = OBJECTS.get(name.lower())
+    if target is None:
+        if CHECKING:
+            return 0  # it may be defined on a later line or in another script
+        raise ValueError(f'no object named "{name}"')
+    return getattr(target, axis) + target.offset[axis]
+
+
 def check_collision(obj, args):
     if len(args) != 1:
         raise ValueError("is_collided_with needs () or (object name)")
@@ -1125,6 +1139,8 @@ FUNCTIONS.update({
     "is_pressed": Function(is_pressed, gives_value=True, needs_object=False),
     "is_mb_pressed": Function(is_mb_pressed, gives_value=True, needs_object=False),
     "is_collided_with": Function(check_collision, gives_value=True),
+    "x": Function(functools.partial(position, "x"), gives_value=True, needs_object=False),
+    "y": Function(functools.partial(position, "y"), gives_value=True, needs_object=False),
     "move": Function(move),
     "create_collider": Function(create_collider),
     "print": Function(print_message, needs_object=False),
@@ -1559,6 +1575,7 @@ class ScriptRunner:
         elif text is None:
             # Keep off-screen parts; it may move on screen.
             obj = GameObject(self.renderer, cells(loc, mods, clip=False))
+            obj.offset = {"x": loc[0] - obj.x, "y": loc[1] - obj.y}
         else:
             obj = TextObject(self.renderer, loc, text)
         old = OBJECTS.get(key)

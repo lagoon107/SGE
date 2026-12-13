@@ -152,6 +152,12 @@ const guardItems = (hasObject = true) => [
 ];
 
 const valueItems = () => [
+  ...["x", "y"].map(axis => item(axis, K.Function, {
+    insert: axis + '("$1")',
+    detail: axis + "(object)",
+    doc: `The ${axis} coordinate of where an object is now.`,
+    command: RETRIGGER,
+  })),
   item("get_fps", K.Function, {
     insert: "get_fps()",
     detail: "get_fps()",
@@ -447,7 +453,7 @@ async function provide(document, position) {
     if (["print", "set_text", "text"].includes(call.name)) {
       return inQuotes ? [] : values(!noObject && call.name !== "text");
     }
-    if (call.name === "is_collided_with") {
+    if (["is_collided_with", "x", "y"].includes(call.name)) {
       return (await objectNames(document)).map(n =>
         item(n, K.Class, { insert: inQuotes ? n : `"${n}"`, detail: "object" }));
     }

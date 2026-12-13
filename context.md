@@ -16,7 +16,7 @@ SGE is a small game engine written in Python. It uses pygame-ce for the window, 
 | `scripts/` | The game scripts. Every `.gs` file here runs, except files that another script imports from. |
 | `scripts/starter.gs` | A blue player moved with WASD, and a red box that prints when the player hits it. |
 | `scripts/fps_counter.gs` | An FPS counter in the top-left corner. |
-| `vscode-sge/` | VS Code extension source and its packaged `.vsix`. Version 0.14.0 is installed. |
+| `vscode-sge/` | VS Code extension source and its packaged `.vsix`. Version 0.15.0 is installed. |
 
 The project is a git repo. `scripts/` is ignored on purpose, so the scripts exist only on this computer.
 
@@ -49,6 +49,7 @@ import "fps_counter" from fps_counter
 | Movement | `move(speed, axis, time)` | Pixels per second. A time using `DELTA` means "this frame". |
 | Key check | `[is_pressed(key)]` | Checked every frame. |
 | Mouse button check | `[is_mb_pressed(LMB)]` | `LMB`, `MMB` or `RMB`, with or without quotes. |
+| Position | `x("player")`, `y("player")` | Where the object is now, measured like its location. |
 | Comparison | `[get_fps() < 30]` | `==`, `!=`, `<`, `>`, `<=`, `>=`. Text only works with `==` and `!=`. |
 | No object | `[2 == 2]print("Hey!")` | Only `print` and changing a variable work without an object. |
 | Variable | `var pressed:is_pressed(A)` | Worked out each time it's used, so it's always current. |
@@ -82,6 +83,7 @@ import "fps_counter" from fps_counter
 16. **Changing variables** with `name:value` (extension 0.13.0). The user approved the syntax.
 17. **Functions that give a value can be called as commands and have side effects** (extension 0.13.1), at the user's request. While a command is only being checked at load (`checking()`), they skip their commands.
 18. **`is_mb_pressed()`** for mouse buttons (extension 0.14.0).
+19. **`x()` and `y()`** give an object's position (extension 0.15.0).
 
 ## Decisions to keep in mind
 

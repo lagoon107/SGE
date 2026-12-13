@@ -37,4 +37,4 @@ The language also has rectangles, lines, colliders, collision checks, variables,
 
 ## VS Code extension
 
-`vscode-sge/` has an extension that adds syntax highlighting and autocomplete for `.gs` files. To install it, open the Extensions view in VS Code, choose **Install from VSIX...** from the `...` menu, and pick `vscode-sge/sge-language-0.14.0.vsix`.
+`vscode-sge/` has an extension that adds syntax highlighting and autocomplete for `.gs` files. To install it, open the Extensions view in VS Code, choose **Install from VSIX...** from the `...` menu, and pick `vscode-sge/sge-language-0.15.0.vsix`.

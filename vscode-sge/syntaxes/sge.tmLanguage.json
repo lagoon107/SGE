@@ -128,7 +128,7 @@
           }
         },
         {
-          "match": "\\b(move|create_collider|print|set_text|get_fps|is_pressed|is_mb_pressed|is_collided_with)\\s*(?=\\()",
+          "match": "\\b(move|create_collider|print|set_text|get_fps|is_pressed|is_mb_pressed|x|y|is_collided_with)\\s*(?=\\()",
           "captures": {
             "1": {
               "name": "support.function.command.sge"

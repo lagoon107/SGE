@@ -20,6 +20,8 @@ function : "move(" speed "," axis "," time ")"
          | "is_pressed(" key ")"                  (gives true or false)
          | "is_mb_pressed(" button ")"            (gives true or false)
          | "is_collided_with(" name? ")"          (gives true or false)
+         | "x(" name ")"                          (gives a number)
+         | "y(" name ")"                          (gives a number)
          | "get_fps()"                            (gives a number)
          | name "(" (argument ("," argument)*)? ")"     (one defined with func)
 message : expression
@@ -106,6 +108,8 @@ condition becomes true, not every frame. Use quotes if the message has commas or
 be combined with other modifiers. Text objects are always in front of shapes.
 'set_text' changes the text of an object made with text(). It's worked out again every frame.
 '+' joins text: "FPS: " + get_fps(). If either side is text the result is text, otherwise it adds.
+'x("player")' and 'y("player")' give where an object is now, as the x and y of its location. That's the
+center of a circle or rectangle, the start of a line and the top-left corner of text.
 'get_fps()' is the frames per second, updated every half second. It's 0 until first measured.
 It can be used anywhere a number goes.
 If a command fails while the game is running (like dividing by zero), the error is printed once with its
