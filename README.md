@@ -10,11 +10,11 @@ You need Python 3.8 or newer with tkinter, which most Python installs include. T
 python engine.py
 ```
 
-This runs every `.gs` file in `scripts/`. The included scripts give you a blue player to move with WASD, a red box to bump into, and an FPS counter.
+This runs every `.gs` file in a folder named `scripts/`, next to `engine.py`. The folder isn't included, so create it and add your own scripts. The example below is a good first one.
 
 ## Example
 
-Save this as a `.gs` file in `scripts/`:
+Save this as `scripts/ball.gs`:
 
 ```
 // A green ball in the middle of the screen

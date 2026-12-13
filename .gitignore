@@ -11,3 +11,6 @@ venv/
 
 # Extension dependencies
 node_modules/
+
+# Game scripts (kept local)
+/scripts/
