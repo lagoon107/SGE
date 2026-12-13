@@ -96,6 +96,8 @@ CHARACTER_NAMES = dict(zip(
     "bracketleft backslash bracketright asciicircum underscore grave braceleft bar braceright "
     "asciitilde".split()))
 
+MOUSE_BUTTONS = {1: "lmb", 2: "mmb", 3: "rmb"}  # pygame button -> name
+
 
 def character_name(ch):
     """The key name for a typed character: a letter or digit is itself, ',' is comma."""
@@ -329,7 +331,7 @@ class Renderer:
 
         self.text_maker = TextMaker()
         self.painted_text, self.shapes, self.texts = [], [], []  # each is drawn in order
-        self.held = {}  # key -> the names it was pressed as
+        self.held = {}  # key or ("mouse", button) -> the names it was pressed as
 
     @staticmethod
     def open_window(size, title, visible):
@@ -471,7 +473,7 @@ class Renderer:
         self.gl.finish()
 
     def read_events(self, pressed):
-        """Update the set of pressed key names. Returns False once the window is closed."""
+        """Update the set of pressed key and mouse button names. Returns False once the window is closed."""
         for event in pygame.event.get():
             if event.type == pygame.QUIT:
                 return False
@@ -480,6 +482,10 @@ class Renderer:
                 self.held[event.key] = key_names(event.key, event.unicode, num_lock)
             elif event.type == pygame.KEYUP:
                 self.held.pop(event.key, None)
+            elif event.type == pygame.MOUSEBUTTONDOWN and event.button in MOUSE_BUTTONS:
+                self.held["mouse", event.button] = {MOUSE_BUTTONS[event.button]}
+            elif event.type == pygame.MOUSEBUTTONUP:
+                self.held.pop(("mouse", event.button), None)
             elif event.type == pygame.WINDOWFOCUSLOST:
                 self.held.clear()  # don't leave keys stuck down
             else:

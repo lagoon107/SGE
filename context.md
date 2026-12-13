@@ -16,7 +16,7 @@ SGE is a small game engine written in Python. It uses pygame-ce for the window, 
 | `scripts/` | The game scripts. Every `.gs` file here runs, except files that another script imports from. |
 | `scripts/starter.gs` | A blue player moved with WASD, and a red box that prints when the player hits it. |
 | `scripts/fps_counter.gs` | An FPS counter in the top-left corner. |
-| `vscode-sge/` | VS Code extension source and its packaged `.vsix`. Version 0.11.0 is installed. |
+| `vscode-sge/` | VS Code extension source and its packaged `.vsix`. Version 0.14.0 is installed. |
 
 The project is a git repo. `scripts/` is ignored on purpose, so the scripts exist only on this computer.
 
@@ -48,8 +48,12 @@ import "fps_counter" from fps_counter
 | Change text | `set_text(...)` | Text objects only. Worked out again every frame. |
 | Movement | `move(speed, axis, time)` | Pixels per second. A time using `DELTA` means "this frame". |
 | Key check | `[is_pressed(key)]` | Checked every frame. |
+| Mouse button check | `[is_mb_pressed(LMB)]` | `LMB`, `MMB` or `RMB`, with or without quotes. |
 | Comparison | `[get_fps() < 30]` | `==`, `!=`, `<`, `>`, `<=`, `>=`. Text only works with `==` and `!=`. |
-| No object | `[2 == 2]print("Hey!")` | Only `print` works without an object. |
+| No object | `[2 == 2]print("Hey!")` | Only `print` and changing a variable work without an object. |
+| Variable | `var pressed:is_pressed(A)` | Worked out each time it's used, so it's always current. |
+| Change a variable | `[is_pressed(A)]score:score + 1` | Once each time the condition becomes true; every frame if the value uses `DELTA`. |
+| Function | `func add(a, b)` / `ret a + b` / `endfunc` | With `ret` it gives a value; without, it only runs commands. |
 | Branch block | `name:[[cond]command [cond]command]` | One line or several. Branches are independent, not if/else. |
 | Colliders | `create_collider(BOX or CIRCLE, width, height)` | Full sizes, all required. Different width and height make a `CIRCLE` an oval. |
 | Collision check | `[is_collided_with()]` or `[is_collided_with("name")]` | Both objects need a collider. Detects only; objects still pass through each other. |
@@ -74,6 +78,10 @@ import "fps_counter" from fps_counter
 12. **Moved from tkinter to the GPU** (`renderer.py`), to make room for lighting and physics. Expressions are now read once instead of every frame, and collisions only check nearby objects (`ColliderGrid`). The language didn't change.
 13. **Empty objects, comparisons in conditions, and `print` without an object** (extension 0.10.0).
 14. **All functions unified** in one list, `FUNCTIONS`, and conditions became ordinary expressions (extension 0.11.0).
+15. **`var` and `func`** (extension 0.12.0). The user wrote the syntax in `scripts/test_fandv.gs`.
+16. **Changing variables** with `name:value` (extension 0.13.0). The user approved the syntax.
+17. **Functions that give a value can be called as commands and have side effects** (extension 0.13.1), at the user's request. While a command is only being checked at load (`checking()`), they skip their commands.
+18. **`is_mb_pressed()`** for mouse buttons (extension 0.14.0).
 
 ## Decisions to keep in mind
 
@@ -81,7 +89,9 @@ import "fps_counter" from fps_counter
 
 The user specified the syntax. These behaviors were chosen while building it and explained to the user, who hasn't objected, but they weren't explicitly requested:
 
-- A conditional `print` fires once per change instead of about 60 times a second.
+- Variables are live: `var pressed:is_pressed(A)` would be useless if it were only worked out at load.
+- Variables and functions are shared by every script, like objects, and all are defined before anything runs.
+- A conditional `print` or variable change fires once each time its condition becomes true, instead of about 60 times a second. A change that uses `DELTA` runs every frame, for timers.
 - A file that something is imported from stops running by itself. Otherwise `import` would do almost nothing, since every script runs automatically.
 - A frame never counts as more than 0.1 seconds (`MAX_FRAME_TIME`), so objects don't leap after a pause. Dragging the window may pause the game.
 - Text starts white and stays in front of shapes. `fps_counter.gs` sets no color, and the player starts on top of it.
@@ -135,6 +145,7 @@ A prototype drew 1000 sprites plus a full-screen pass with 16 simple lights in 0
 
 ## Testing
 
+- The user doesn't want every check run after a small language change. Run the tests that cover it, and skip benchmarks and full comparisons.
 - Run `python -m unittest discover tests`. It uses a hidden window and takes about 10 seconds.
 - The GPU version was compared with the tkinter one: shapes matched on every pixel, and expressions and simulated games gave the same results. Text looks nearly the same. Letter joining in Hindi, and slightly in Arabic, isn't as good as before.
 - Not tested: physical key presses (tests send simulated ones), other computers, and the extension's highlighting inside VS Code.

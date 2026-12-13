@@ -7,5 +7,12 @@
     { "open": "\"", "close": "\"", "notIn": ["string", "comment"] }
   ],
   "surroundingPairs": [["(", ")"], ["[", "]"], ["\"", "\""]],
+  "folding": {
+    "markers": { "start": "^\\s*func\\s+\\w", "end": "^\\s*endfunc\\b" }
+  },
+  "indentationRules": {
+    "increaseIndentPattern": "^\\s*func\\s+\\w.*\\).*$|^.*\\[\\s*$",
+    "decreaseIndentPattern": "^\\s*(endfunc\\b|\\])"
+  },
   "wordPattern": "[A-Za-z_][A-Za-z0-9_]*|-?\\d+(?:\\.\\d+)?"
 }

@@ -60,7 +60,7 @@ class EngineTest(unittest.TestCase):
             for _ in range(count):
                 for obj in engine.OBJECTS.values():
                     obj.update(dt)
-                engine.NO_OBJECT_COMMANDS.update_prints()
+                engine.NO_OBJECT_COMMANDS.update_shared()
         return errors.getvalue().strip()
 
     def obj(self, name):
@@ -281,6 +281,242 @@ class Conditions(EngineTest):
         self.assertEqual((self.obj("t").text, self.out.getvalue()), ("hit: true", "same\n"))
         self.assertIn('no object named "ghost"', self.load(
             scene + "a:[is_pressed(W)]print(is_collided_with(ghost))"))
+
+
+class Definitions(EngineTest):
+    ADD = "func add(a, b)\n    ret a + b\nendfunc\n"
+
+    def printed(self, script, frames=0):
+        self.assertEqual(self.load(script), "")
+        self.assertEqual(self.frames(frames), "")
+        return self.out.getvalue()
+
+    def test_the_example(self):
+        self.assertEqual(self.load("var pressed:is_pressed(A)\n\n" + self.ADD
+                                   + '[pressed]print("A: " + add(1, 2))\nprint(add("a", 1))'), "")
+        self.frames()
+        self.assertEqual(self.out.getvalue(), "a1\n")
+        engine.PRESSED.add("a")
+        self.frames(2)
+        self.assertEqual(self.out.getvalue(), "a1\nA: 3\n")
+
+    def test_variables(self):
+        for script, text in {
+            "var speed:100 + 50\nprint(speed * 2)": "300",
+            'var name:"Bob: [1]"\nprint("Hi " + name)': "Hi Bob: [1]",
+            "print(later)\nvar later:other + 1\nvar other:1": "2",  # order doesn't matter
+            "var SPEED:5\nprint(SPEED)": "5",
+            "var on:1 < 2\n[on]print(yes)": "yes",
+            'var key:"W"\nprint(is_pressed(key) == is_pressed(W))': "true",
+        }.items():
+            with self.subTest(script):
+                self.assertEqual(self.printed(script, frames=1), text + "\n")
+
+    def test_variables_in_objects(self):
+        self.assertEqual(self.load(
+            'var size:4\nvar left:100\nvar shade:"blue"\nvar go:DELTA\nvar dir:"x"\n' + self.ADD
+            + "obj p = (left, add(left, 10)):rect(size, size * 2):red\np:shade\n"
+            "p:create_collider(BOX, size, size)\np:move(left, dir, go)\n"
+            "(add(1, 2), 5):rect(size, size):green"), "")
+        p = self.obj("p")
+        self.assertEqual((p.x, p.y, p.size, p.color), (98, 106, (3, 7), "blue"))
+        self.assertEqual(self.pixel(3, 5), (0, 128, 0))
+        self.frames(20, dt=0.1)  # DELTA is found through the variable, so it never runs out
+        self.assertAlmostEqual(p.x, 298)
+
+    def test_functions_that_give_a_value(self):
+        for script, text in {
+            "func five()\nret 5\nendfunc\nprint(five() + 1)": "6",
+            "func big(n)\n[n > 10]ret \"big\"\nret \"small\"\nendfunc\n"
+            "print(big(11) + big(1))": "bigsmall",
+            "func sign(n)\n[\n[n < 0]ret -1 // c\n[n > 0]ret 1\n]\nret 0\nendfunc\n"
+            "print(sign(-4) + sign(0))": "-1",
+            "func f(x, y)\nvar sq:x * x\nret sq + y\nendfunc\nprint(f(3, f(1, 1)))": "11",
+            "func fact(n)\n[n < 2]ret 1\nret n * fact(n - 1)\nendfunc\nprint(fact(10))": "3628800",
+            "func sum(n, so_far)\n[n == 0]ret so_far\nret sum(n - 1, so_far + n)\nendfunc\n"
+            "print(sum(40, 0))": "820",
+            "func held(key)\nret is_pressed(key)\nendfunc\nprint(held(W))": "false",
+            "var a:1\nfunc f(a)\nret a\nendfunc\nprint(f(2) + a)": "3",  # the parameter wins
+            "func loud(word)\nret word + \"!\"\nendfunc\nprint(loud(\"a, (b)\"))": "a, (b)!",
+        }.items():
+            with self.subTest(script):
+                self.assertEqual(self.printed(script), text + "\n")
+
+    def test_key_names_as_arguments(self):
+        self.assertEqual(self.load("func held(key)\nret is_pressed(key)\nendfunc\n"
+                                   "[held(W)]print(w)\n[held(\"space\")]print(space)"), "")
+        engine.PRESSED.add("w")
+        self.frames()
+        self.assertEqual(self.out.getvalue(), "w\n")
+
+    def test_mouse_buttons(self):
+        self.assertEqual(self.load(
+            'var fire:RMB\nfunc held(b)\nret is_mb_pressed(b)\nendfunc\n'
+            '[is_mb_pressed(LMB)]print(1)\n[is_mb_pressed("LMB")]print(2)\n'
+            "[is_mb_pressed(fire)]print(3)\n[held(LMB)]print(4)\n[is_mb_pressed(MMB)]print(5)"), "")
+        engine.PRESSED.update({"lmb", "rmb"})
+        self.frames()
+        self.assertEqual(self.out.getvalue(), "1\n2\n3\n4\n")
+        for script, message in {
+            "print(is_mb_pressed(W))": "is_mb_pressed needs (LMB), (MMB) or (RMB)",
+            "print(is_mb_pressed())": "is_mb_pressed needs (LMB), (MMB) or (RMB)",
+            "print(is_pressed(LMB))": "LMB is a mouse button, so use is_mb_pressed(LMB)",
+        }.items():
+            self.assertLoadError(script, "a.gs:1: " + message)
+
+    def test_functions_that_run_commands(self):
+        self.assertEqual(self.load(
+            "func walk(speed, up, down)\n    [is_pressed(up)]move(-speed, y, DELTA)\n"
+            "    [is_pressed(down)]move(speed, y, DELTA)\nendfunc\n"
+            "func start(shade, word)\n    shade\n    print(word)\nendfunc\n"
+            "obj a = (0,100):radius(3):\nobj b = (50,100):radius(3):\n"
+            "a:walk(100, W, S)\nb:walk(200, Up, Down)\na:start(red, \"a: ok\")\nb:start(blue, hi)"), "")
+        self.assertEqual(self.out.getvalue(), "a: ok\nhi\n")
+        engine.PRESSED.update({"w", "down"})
+        self.frames(dt=0.1)
+        a, b = self.obj("a"), self.obj("b")
+        self.assertEqual((round(a.y), round(b.y), a.color, b.color), (87, 117, "red", "blue"))
+
+    def test_conditions_combine(self):
+        self.assertEqual(self.load("func f()\n[is_pressed(A)]print(both)\nprint(one)\nendfunc\n"
+                                   "[is_pressed(B)]f()"), "")
+        for keys in ({"a"}, {"b"}, {"a", "b"}):
+            engine.PRESSED.clear()
+            engine.PRESSED.update(keys)
+            self.frames()
+        self.assertEqual(self.out.getvalue(), "one\nboth\n")
+
+    def test_arguments_stay_current(self):
+        self.assertEqual(self.load("func show(n)\nvar twice:n * 2\nset_text(twice)\nendfunc\n"
+                                   'obj t = (0,0):text(""):\nt:show(get_fps())'), "")
+        engine.STATS["fps"] = 30
+        self.frames()
+        self.assertEqual(self.obj("t").text, "60")
+
+    def test_collisions_in_definitions(self):
+        scene = "var hit:is_collided_with(b)\nobj a = (0,0)::\nobj b = (0,0)::\n"
+        both = "a:create_collider(BOX, 9, 9)\nb:create_collider(BOX, 9, 9)\n"
+        self.assertEqual(self.load(scene + both + "a:[hit]print(hit)"), "")
+        self.frames()
+        self.assertEqual(self.out.getvalue(), "true\n")
+        self.assertIn('"b" has no collider', self.load(scene + "a:[hit]print(hit)"))
+
+    def test_shared_by_every_script(self):
+        lib = self.ADD + "var one:1\nobj o = (0,0):red\no:print(add(one, 5))\nprint(no)"
+        self.assertEqual(self.load({"a": "print(add(one, 1))", "lib": self.ADD + "var one:1"}), "")
+        self.assertEqual(self.out.getvalue(), "2\n")
+        self.assertEqual(self.load({"a": "import o from lib\nimport add from lib\n"
+                                         "import one from lib", "lib": lib}), "")
+        self.assertEqual(self.out.getvalue(), "6\n")
+
+    def test_definitions_are_forgotten(self):
+        self.load(self.ADD + "var one:1\nprint(one)")
+        self.assertEqual(self.load("print(add(1, 2))"), "a.gs:1: unknown function: add")
+        self.assertEqual(self.printed("print(one)"), "one\n")  # just a word again
+
+    def test_definition_errors(self):
+        func = "func f(a)\n%s\nendfunc"
+        for script, message in {
+            "var a = 5": "1: var needs: var name:value",
+            "var a:": "1: var needs: var name:value",
+            "var a:1\nvar a:2": "2: a is already defined at a.gs:1",
+            "var move:1": "1: move is already a built-in function",
+            "var THICK:1": "1: THICK already means something else, so it can't be a name",
+            "var x:1": "1: x is an axis, so it can't be a name here",
+            "var 2a:1": "1: '2a' can't be a name; use letters, digits and _, "
+                        "and don't start with a digit",
+            "var a:nope": "1: unknown variable: nope (text needs quotes)",
+            "var a:move(1, x, 1)":
+                "1: move doesn't give a value, so it can't be used in 'move(1, x, 1)'",
+            "func f": "1: this func has no endfunc",
+            "func f\nendfunc": "1: func needs: func name(a, b)",
+            "func f(a, a)\nendfunc": "1: two parameters have the same name",
+            "endfunc": "1: endfunc without a func before it",
+            "ret 5": "1: ret only works inside a func",
+            func % "ret": "2: ret needs a value",
+            func % "ret b": "2: unknown variable: b (text needs quotes)",
+            func % "p:red": "2: a func can't name an object; it works on the one it's called for",
+            self.ADD + "print(add(1))": "4: add needs (a, b)",
+            self.ADD + "print(add())": "4: add needs (a, b)",
+            self.ADD + "print(add(1, ))": "4: add needs (a, b)",
+            self.ADD + "print(add(true - 1, 1))": "4: unknown variable: true (text needs quotes)",
+            func % "[a > 1]ret 1" + "\nprint(f(0))": "4: f ended without reaching a ret",
+            func % "move(a, x, 1)" + "\nf(1)": "4: move() needs an object, like name:move()",
+            func % "print(a)" + "\nprint(1 + f(1))":
+                "4: f doesn't give a value, so it can't be used in '1 + f(1)'",
+            func % "f(a)" + "\nf(1)": "4: f calls itself; only a func with ret can do that",
+        }.items():
+            with self.subTest(script):
+                self.assertLoadError(script, "a.gs:" + message)
+
+    def test_missing_endfunc_keeps_what_follows(self):
+        self.assertLoadError("func f(a)\nret a\nobj p = (0,0):red\np:blue",
+                             "a.gs:1: this func has no endfunc")
+        self.assertEqual(self.obj("p").color, "blue")
+
+    def test_things_that_never_end(self):
+        for script in ("var a:b\nvar b:a\nprint(a)", "var a:is_pressed(a)\nprint(a)",
+                       "func f(n)\nret f(n + 1)\nendfunc\nprint(f(1))",
+                       "func f(n)\nret f(f(n)) + f(n)\nendfunc\nprint(f(1))",
+                       "func f(n)\nret g(n)\nendfunc\nfunc g(n)\nret f(n)\nendfunc\nprint(f(1))"):
+            with self.subTest(script):
+                self.assertIn("uses itself and never ends", self.load(script))
+
+    def test_changing_variables(self):
+        self.assertEqual(self.load(
+            "var score:0\nvar timer:0\nvar lives:3\nlives:lives - 1\n"
+            "func add_points(n)\nscore:score + n\nendfunc\n"
+            "[is_pressed(A)]score:score + 1\ntimer:timer + DELTA\n"
+            'obj a = (0,0)::\nobj b = (0,0)::\na:create_collider(BOX, 9, 9)\n'
+            "b:create_collider(BOX, 9, 9)\na:[is_collided_with(b)]score:score + 10\n"
+            "a:[[is_pressed(B)]add_points(100)]\n"
+            'obj t = (0,0):text(""):\nt:set_text(score + "/" + lives)'), "")
+        self.frames(3, dt=0.1)
+        self.assertEqual(self.obj("t").text, "10/2")  # once per touch, not every frame
+        self.assertAlmostEqual(engine.VARIABLES["timer"].code.value(), 0.3)
+        for keys in ({"a", "b"}, set(), {"a"}):
+            engine.PRESSED.clear()
+            engine.PRESSED.update(keys)
+            self.frames(2)
+        self.assertEqual(engine.VARIABLES["score"].code.value(), 112)
+
+    def test_functions_that_give_a_value_and_run_commands(self):
+        self.assertEqual(self.load(
+            "var n:0\nfunc hit(by)\nn:n + by\n[n > 10]print(big)\nret n\nendfunc\n"
+            "func slide(speed)\nmove(speed, x, DELTA)\nret 1\nendfunc\n"
+            "func dash()\nmove(10, y, 1)\nred\nret 1\nendfunc\n"
+            "obj p = (0,0):radius(3):\nhit(1)\np:is_pressed(A)\n"
+            "p:[is_pressed(A)]hit(10)\np:slide(100)\np:[is_pressed(A)]dash()\n"
+            "[is_pressed(B)]print(hit(0) + hit(1))"), "")
+        p, n = self.obj("p"), engine.VARIABLES["n"].code
+        start = p.x, p.y
+        self.assertEqual((n.value(), p.color), (1, None))  # checking the others at load did nothing
+        self.assertEqual(self.frames(2, dt=0.1), "")
+        self.assertAlmostEqual(p.x - start[0], 20)
+        engine.PRESSED.add("a")
+        self.assertEqual(self.frames(20, dt=0.1), "")
+        self.assertAlmostEqual(p.y - start[1], 10)
+        self.assertEqual((n.value(), p.color, self.out.getvalue()), (11, "red", "big\n"))
+        engine.PRESSED.add("b")
+        self.frames(3)
+        self.assertEqual((n.value(), self.out.getvalue()), (12, "big\n" * 3 + "23\n"))
+
+    def test_change_errors(self):
+        for script, message in {
+            "[1 == 1]score:1": "1: no variable named score",
+            "var s:1\ns:": "2: s needs a value: s:value",
+            "var s:1\ns:nope": "2: unknown variable: nope (text needs quotes)",
+            "func f(n)\nn:1\nendfunc\nf(2)":
+                "4: n only exists inside this func, so it can't be changed",
+        }.items():
+            with self.subTest(script):
+                self.assertLoadError(script, "a.gs:" + message)
+
+    def test_error_during_a_frame(self):
+        self.assertEqual(self.load("func f(n)\nret 1 / (n - 4)\nendfunc\n"
+                                   "obj p = (0,0):red\np:move(f(get_fps()), x, 9)"), "")
+        engine.STATS["fps"] = 4
+        self.assertEqual(self.frames(3, dt=0.1), "a.gs:5: division by zero in '1 / (n - 4)'")
 
 
 class Collisions(EngineTest):
@@ -612,6 +848,11 @@ class Keys(unittest.TestCase):
         self.assertEqual(pressed, {"w", "1"})
         send(pg.KEYUP, key=pg.K_w, mod=0)
         self.assertEqual(pressed, {"1"})
+        for button in (1, 2, 3, 4):  # 4 is the wheel
+            send(pg.MOUSEBUTTONDOWN, button=button, pos=(0, 0))
+        self.assertEqual(pressed, {"1", "lmb", "mmb", "rmb"})
+        send(pg.MOUSEBUTTONUP, button=1, pos=(0, 0))
+        self.assertEqual(pressed, {"1", "mmb", "rmb"})
         send(pg.WINDOWFOCUSLOST)
         self.assertEqual(pressed, set())
         self.assertFalse(send(pg.QUIT))

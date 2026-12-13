@@ -81,6 +81,21 @@ const printItem = () => item("print", K.Method, {
     "the condition becomes true. Works with or without an object.",
 });
 
+const varItem = () => item("var", K.Keyword, {
+  insert: "var ${1:name}:${2:value}",
+  detail: "define a variable",
+  doc: "Worked out again each time it's used, so `var pressed:is_pressed(A)` stays current.",
+  sort: "0",
+});
+
+const retItem = () => item("ret", K.Keyword, {
+  insert: "ret ",
+  detail: "give a value back",
+  doc: "Ends the function and gives back a value.",
+  sort: "0",
+  command: RETRIGGER,
+});
+
 const commandItems = () => [
   item("move", K.Method, {
     insert: "move(${1:150}, ${2|x,y|}, ${3:DELTA})",
@@ -114,6 +129,12 @@ const guardItems = (hasObject = true) => [
     doc: "Run the command after it only while the key is held. Checked every frame.",
     sort: "0",
   }),
+  item("[is_mb_pressed(...)]", K.Keyword, {
+    insert: "[is_mb_pressed(${1|LMB,MMB,RMB|})]",
+    detail: "condition",
+    doc: "Run the command after it only while the mouse button is held. Checked every frame.",
+    sort: "0",
+  }),
   item("[... == ...]", K.Keyword, {
     insert: "[${1:get_fps()} ${2|" + COMPARISONS + "|} ${3:60}]",
     detail: "condition",
@@ -145,6 +166,12 @@ const colliderTypeItems = () => [
   item("CIRCLE", K.EnumMember, { detail: "collider type; an oval if width and height differ" }),
 ];
 
+const mouseItems = () => [
+  item("LMB", K.Constant, { detail: "left mouse button" }),
+  item("MMB", K.Constant, { detail: "middle mouse button" }),
+  item("RMB", K.Constant, { detail: "right mouse button" }),
+];
+
 const blockItem = () => item("[[is_pressed(...)]... [is_pressed(...)]...]", K.Snippet, {
   insert: "[\n\t[is_pressed(${1:W})]${2:move(-150, y, DELTA)}\n" +
     "\t[is_pressed(${3:S})]${4:move(150, y, DELTA)}\n]",
@@ -160,6 +187,11 @@ const conditionItems = (hasObject = true) => [
     insert: "is_pressed(${1:W})",
     detail: "is_pressed(key)",
     doc: "True while the key is held down. Key names are case-insensitive.",
+  }),
+  item("is_mb_pressed", K.Function, {
+    insert: "is_mb_pressed(${1|LMB,MMB,RMB|})",
+    detail: "is_mb_pressed(LMB|MMB|RMB)",
+    doc: "True while the left, middle or right mouse button is held down.",
   }),
   ...(!hasObject ? [] : [item("is_collided_with", K.Function, {
     insert: "is_collided_with($1)",
@@ -262,8 +294,8 @@ function isLocation(text) {
   return t === "middle" || t === "MIDDLE" || t.startsWith("(");
 }
 
-/** Object names defined with `obj` in every .gs file in the workspace (plus this one). */
-async function objectNames(document) {
+/** The text of every .gs file in the workspace (plus this one). */
+async function scriptTexts(document) {
   const texts = [document.getText()];
   const uris = await vscode.workspace.findFiles("**/*.gs", "**/node_modules/**", 500);
   for (const uri of uris) {
@@ -274,6 +306,69 @@ async function objectNames(document) {
         : Buffer.from(await vscode.workspace.fs.readFile(uri)).toString("utf8"));
     } catch { /* unreadable file; skip */ }
   }
+  return texts;
+}
+
+/** Suggestions for the variables and functions scripts define. With wantValues,
+ *  only what gives a value; otherwise every function, since any can be called as a command. */
+async function definedItems(document, wantValues) {
+  const items = new Map();
+  for (const text of await scriptTexts(document)) {
+    let func = null; // the function the line is in
+    for (const line of text.split(/\r?\n/).map(stripComment)) {
+      const start = /^\s*func\s+(\w+)\s*\((.*)\)\s*$/.exec(line);
+      const variable = /^\s*var\s+(\w+)\s*:\s*(.+)$/.exec(line);
+      if (start) {
+        const params = start[2].split(",").map(p => p.trim()).filter(Boolean);
+        func = { name: start[1], params, givesValue: false };
+      } else if (/^\s*endfunc\s*$/.test(line) && func) {
+        if (func.givesValue || !wantValues) {
+          const slots = func.params.map((p, i) => "${" + (i + 1) + ":" + p + "}").join(", ");
+          items.set(func.name, item(func.name, K.Function, {
+            insert: func.name + "(" + slots + ")",
+            detail: func.name + "(" + func.params.join(", ") + ")",
+            doc: "A function defined in a script.",
+            sort: "0",
+          }));
+        }
+        func = null;
+      } else if (func && /(^|\])\s*ret\b/.test(maskQuotes(line))) {
+        func.givesValue = true;
+      } else if (variable && !func && wantValues) {
+        items.set(variable[1], item(variable[1], K.Variable, {
+          detail: "variable: " + variable[2].trim(), sort: "0",
+        }));
+      }
+    }
+  }
+  return [...items.values()];
+}
+
+/** Suggestions for changing a variable: name:value. */
+async function changeItems(document) {
+  const variables = (await definedItems(document, true)).filter(i => i.kind === K.Variable);
+  return variables.map(v => item(v.label, K.Variable, {
+    insert: v.label + ":", detail: "change this variable", sort: "1", command: RETRIGGER,
+  }));
+}
+
+/** The parameters and variables of the function a line is in, or null outside of one. */
+function functionNames(document, lineNumber) {
+  const names = [];
+  for (let n = lineNumber - 1; n >= 0; n--) {
+    const line = stripComment(document.lineAt(n).text);
+    if (/^\s*(endfunc\s*$|obj\s+\S|import\s+[^\s:])/.test(line)) return null;
+    const variable = /^\s*var\s+(\w+)\s*:/.exec(line);
+    if (variable) names.push(variable[1]);
+    const start = /^\s*func\s+\w+\s*\((.*)\)/.exec(line);
+    if (start) return [...start[1].split(",").map(p => p.trim()).filter(Boolean), ...names];
+  }
+  return null;
+}
+
+/** Object names defined with `obj` in every .gs file in the workspace (plus this one). */
+async function objectNames(document) {
+  const texts = await scriptTexts(document);
   const names = new Map(); // lowercase -> name as written
   const re = /^\s*obj\s+("([^"]+)"|[^\s":=]+)\s*=/gm;
   for (const text of texts) {
@@ -323,20 +418,34 @@ async function provide(document, position) {
   const imports = await importItems(document, before);
   if (imports) return imports;
 
+  if (/^\s*func\s/.test(before)) return []; // naming things
+  if (/^\s*var\s+\w*$/.test(before)) return [];
+  const local = functionNames(document, position.line);
+  const values = async hasObject => [
+    ...(local || []).map(n => item(n, K.Variable, { detail: "in this function", sort: "0" })),
+    ...await definedItems(document, true),
+    ...conditionItems(hasObject),
+  ];
+  const commands = async () => [...await definedItems(document, false),
+    ...await changeItems(document), ...commandItems()];
+
   const { parts, inQuotes } = segments(before);
   const seg = parts.length - 1;          // which colon-separated section the cursor is in
   const current = parts[seg];
   const first = parts[0];
   const isDef = /^\s*obj\s/.test(first);
-  const noObject = /^\s*(\[|print\s*\()/.test(before); // like [2 == 2]print("Hey!")
+  // Like [2 == 2]print("Hey!"). In a function it's fine: there's an object when it's called.
+  const alone = /^\s*(\[|\w+\s*\()/.test(before);
+  const noObject = alone && !local;
 
   // Inside an argument list: axes, constants, or key names.
   const call = openCall(current);
   if (call) {
     if (call.name === "is_pressed") return keyItems();
+    if (call.name === "is_mb_pressed") return mouseItems();
     if (call.name === "get_fps") return [];
     if (["print", "set_text", "text"].includes(call.name)) {
-      return inQuotes ? [] : conditionItems(!noObject && call.name !== "text");
+      return inQuotes ? [] : values(!noObject && call.name !== "text");
     }
     if (call.name === "is_collided_with") {
       return (await objectNames(document)).map(n =>
@@ -344,20 +453,33 @@ async function provide(document, position) {
     }
     if (call.name === "create_collider" && call.argIndex === 0) return colliderTypeItems();
     if (AXIS_ARG[call.name] === call.argIndex) return axisItems();
-    return inQuotes ? [] : valueItems(); // numbers, locations and other arguments
+    return inQuotes ? [] : values(!noObject && !isDef); // numbers, locations, other arguments
+  }
+
+  // A value: var name:value or ret value.
+  if (/^\s*var\s+\w+\s*:/.test(before) || /(^|\])\s*ret\s[^\[\]]*$/.test(maskQuotes(before))) {
+    return inQuotes ? [] : values(true);
+  }
+
+  // A variable's new value: name:value, by itself or after a condition.
+  const change = /(^|\])\s*([A-Za-z_]\w*)\s*:[^:\[\]]*$/.exec(maskQuotes(before));
+  if (change && (change[1] || (await changeItems(document)).some(i => i.label === change[2]))) {
+    return inQuotes ? [] : values(!noObject);
   }
 
   // Inside [ ] before the command: conditions.
   const bare = maskQuotes(current);
   if (/\[[^\[\]]+$/.test(bare) || /\[$/.test(bare)) {
-    return inQuotes ? [] : conditionItems(!noObject);
+    return inQuotes ? [] : values(!noObject);
   }
 
-  if (noObject) {
+  if (alone) {
     if (!/\]\s*\w*$/.test(bare)) return [];
     const inBlock = /^\s*\[\s*\[/.test(bare);
     const closed = bare.split("[").length <= bare.split("]").length;
-    return inBlock && closed ? [] : [printItem()];
+    if (inBlock && closed) return [];
+    return local ? [retItem(), ...await commands(), ...colorItems()]
+      : [...await definedItems(document, false), ...await changeItems(document), printItem()];
   }
 
   // Start of a line.
@@ -375,6 +497,10 @@ async function provide(document, position) {
         });
       });
       if (quoted) return names;
+      if (local) {
+        return [retItem(), varItem(), item("endfunc", K.Keyword, { sort: "0" }),
+          ...guardItems(), ...await commands()];
+      }
       return [
         item("obj", K.Keyword, {
           insert: 'obj "${1:Name}" = ${2:middle}:${3:radius(20)}:${4:red}',
@@ -402,7 +528,16 @@ async function provide(document, position) {
           detail: "location; (0,0) is the top-left",
           sort: "0",
         }),
+        varItem(),
+        item("func", K.Keyword, {
+          insert: "func ${1:name}(${2:a, b})\n\t${3:ret ${4:a + b}}\nendfunc",
+          detail: "define a function",
+          doc: "It can run commands, and gives a value if it has a `ret`.",
+          sort: "0",
+        }),
         printItem(),
+        ...await definedItems(document, false),
+        ...await changeItems(document),
         ...names,
       ];
     }
@@ -417,10 +552,10 @@ async function provide(document, position) {
     if (/^\s*\[\s*\[/.test(bare)) { // in a block: [[cond]command [cond]command]
       const depth = bare.split("[").length - bare.split("]").length;
       if (depth <= 0) return []; // the block is closed
-      return afterCondition ? [...commandItems(), ...colorItems()] : guardItems();
+      return afterCondition ? [...await commands(), ...colorItems()] : guardItems();
     }
-    return afterCondition ? [...commandItems(), ...colorItems()]
-      : [...guardItems(), ...commandItems(), blockItem(), ...colorItems()];
+    return afterCondition ? [...await commands(), ...colorItems()]
+      : [...guardItems(), ...await commands(), blockItem(), ...colorItems()];
   }
   if (seg === 1) return [...modifierItems(), ...colorItems()]; // modifiers, or straight to a color
   if (seg === 2) return colorItems();

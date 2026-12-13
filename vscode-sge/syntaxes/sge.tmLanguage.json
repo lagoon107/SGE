@@ -3,11 +3,30 @@
   "name": "SGE Script",
   "scopeName": "source.sge",
   "patterns": [
-    { "include": "#comment" },
-    { "include": "#import" },
-    { "include": "#objdef" },
-    { "include": "#objname" },
-    { "include": "#body" }
+    {
+      "include": "#comment"
+    },
+    {
+      "include": "#import"
+    },
+    {
+      "include": "#objdef"
+    },
+    {
+      "include": "#var"
+    },
+    {
+      "include": "#func"
+    },
+    {
+      "include": "#ret"
+    },
+    {
+      "include": "#objname"
+    },
+    {
+      "include": "#body"
+    }
   ],
   "repository": {
     "comment": {
@@ -18,57 +37,128 @@
       "comment": "import Name from file",
       "match": "^\\s*(import)\\s+(\"[^\"]*\"|[^\\s\":=]+)\\s+(from)\\s+(\"[^\"]*\"|[^\\s\":=]+)",
       "captures": {
-        "1": { "name": "keyword.control.import.sge" },
-        "2": { "name": "entity.name.type.sge" },
-        "3": { "name": "keyword.control.from.sge" },
-        "4": { "name": "string.unquoted.file.sge" }
+        "1": {
+          "name": "keyword.control.import.sge"
+        },
+        "2": {
+          "name": "entity.name.type.sge"
+        },
+        "3": {
+          "name": "keyword.control.from.sge"
+        },
+        "4": {
+          "name": "string.unquoted.file.sge"
+        }
       }
     },
     "objdef": {
       "comment": "obj Name = ...",
       "match": "^\\s*(obj)\\s+(\"[^\"]*\"|[^\\s\":=]+)\\s*(=)",
       "captures": {
-        "1": { "name": "keyword.declaration.sge" },
-        "2": { "name": "entity.name.type.sge" },
-        "3": { "name": "keyword.operator.assignment.sge" }
+        "1": {
+          "name": "keyword.declaration.sge"
+        },
+        "2": {
+          "name": "entity.name.type.sge"
+        },
+        "3": {
+          "name": "keyword.operator.assignment.sge"
+        }
       }
     },
     "objname": {
       "comment": "An object name at the start of a command line: name:...",
       "match": "^\\s*(?!(?:middle|MIDDLE)\\b)(\"[^\"]*\"|[A-Za-z_][^\\s\":=(]*)\\s*(?=:)",
-      "captures": { "1": { "name": "entity.name.type.sge" } }
+      "captures": {
+        "1": {
+          "name": "entity.name.type.sge"
+        }
+      }
     },
     "body": {
       "patterns": [
-        { "include": "#comment" },
-        { "include": "#string" },
+        {
+          "include": "#expression"
+        },
+        {
+          "name": "support.constant.color.sge",
+          "match": "(?<=:|\\])\\s*[A-Za-z][A-Za-z0-9 ]*?(?=\\s*(?://|$|[\\[\\]]))"
+        }
+      ]
+    },
+    "string": {
+      "name": "string.quoted.double.sge",
+      "match": "\"[^\"]*\""
+    },
+    "expression": {
+      "patterns": [
+        {
+          "include": "#comment"
+        },
+        {
+          "include": "#string"
+        },
+        {
+          "match": "(?:^|(?<=\\]))\\s*(ret)\\b",
+          "captures": {
+            "1": {
+              "name": "keyword.control.ret.sge"
+            }
+          }
+        },
+        {
+          "comment": "[condition]name:value changes a variable",
+          "match": "(?<=\\])\\s*([A-Za-z_]\\w*)\\s*(?=:)",
+          "captures": {
+            "1": {
+              "name": "variable.other.sge"
+            }
+          }
+        },
         {
           "name": "constant.language.location.sge",
           "match": "\\b(?:middle|MIDDLE)\\b"
         },
         {
           "match": "\\b(radius|rect|line|text)\\s*(?=\\()",
-          "captures": { "1": { "name": "support.function.modifier.sge" } }
+          "captures": {
+            "1": {
+              "name": "support.function.modifier.sge"
+            }
+          }
         },
         {
-          "match": "\\b(move|create_collider|print|set_text|get_fps|is_pressed|is_collided_with)\\s*(?=\\()",
-          "captures": { "1": { "name": "support.function.command.sge" } }
+          "match": "\\b(move|create_collider|print|set_text|get_fps|is_pressed|is_mb_pressed|is_collided_with)\\s*(?=\\()",
+          "captures": {
+            "1": {
+              "name": "support.function.command.sge"
+            }
+          }
+        },
+        {
+          "comment": "A call to a function defined in a script",
+          "match": "\\b([A-Za-z_]\\w*)\\s*(?=\\()",
+          "captures": {
+            "1": {
+              "name": "entity.name.function.sge"
+            }
+          }
         },
         {
           "name": "constant.language.builtin.sge",
-          "match": "\\b(SMALL|MEDIUM|THICK|HUGE|FOREVER|DELTA|CIRCLE|BOX)\\b"
+          "match": "\\b(SMALL|MEDIUM|THICK|HUGE|FOREVER|DELTA|CIRCLE|BOX|LMB|MMB|RMB)\\b"
         },
         {
           "match": "(?<=[(,])\\s*\\b([xy])\\b(?=\\s*[,)])",
-          "captures": { "1": { "name": "variable.parameter.axis.sge" } }
+          "captures": {
+            "1": {
+              "name": "variable.parameter.axis.sge"
+            }
+          }
         },
         {
           "name": "constant.numeric.sge",
           "match": "\\b\\d+(?:\\.\\d+)?\\b"
-        },
-        {
-          "name": "support.constant.color.sge",
-          "match": "(?<=:|\\])\\s*[A-Za-z][A-Za-z0-9 ]*?(?=\\s*(?://|$|[\\[\\]]))"
         },
         {
           "name": "keyword.operator.arithmetic.sge",
@@ -96,9 +186,75 @@
         }
       ]
     },
-    "string": {
-      "name": "string.quoted.double.sge",
-      "match": "\"[^\"]*\""
+    "ret": {
+      "comment": "ret value",
+      "begin": "^\\s*(ret)\\b",
+      "end": "$",
+      "beginCaptures": {
+        "1": {
+          "name": "keyword.control.ret.sge"
+        }
+      },
+      "patterns": [
+        {
+          "include": "#expression"
+        }
+      ]
+    },
+    "var": {
+      "comment": "var name:value",
+      "begin": "^\\s*(var)\\s+(\\w+)\\s*(:)",
+      "end": "$",
+      "beginCaptures": {
+        "1": {
+          "name": "keyword.declaration.sge"
+        },
+        "2": {
+          "name": "variable.other.sge"
+        },
+        "3": {
+          "name": "punctuation.separator.colon.sge"
+        }
+      },
+      "patterns": [
+        {
+          "include": "#expression"
+        }
+      ]
+    },
+    "func": {
+      "comment": "func name(a, b) ... endfunc",
+      "patterns": [
+        {
+          "begin": "^\\s*(func)\\s+(\\w+)\\s*(?=\\()",
+          "end": "$",
+          "beginCaptures": {
+            "1": {
+              "name": "keyword.declaration.sge"
+            },
+            "2": {
+              "name": "entity.name.function.sge"
+            }
+          },
+          "patterns": [
+            {
+              "include": "#comment"
+            },
+            {
+              "name": "variable.parameter.sge",
+              "match": "\\w+"
+            }
+          ]
+        },
+        {
+          "match": "^\\s*(endfunc)\\b",
+          "captures": {
+            "1": {
+              "name": "keyword.declaration.sge"
+            }
+          }
+        }
+      ]
     }
   }
 }

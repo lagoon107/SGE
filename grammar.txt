@@ -1,29 +1,36 @@
 program : (stmt ("\n" stmt)*)?
-stmt : paint | objdef | objcmd | import | lonecmd
+stmt : paint | objdef | objcmd | import | lonecmd | vardef | funcdef
+vardef : "var" name ":" expression
+funcdef : "func" name "(" (name ("," name)*)? ")" "\n" (funcline "\n")* "endfunc"
+funcline : vardef | ("[" condition "]")? "ret" expression | lonecmd
 import : "import" name "from" file        (file: a script's name without .gs)
 paint : location (":" (modifier (',' modifier)*) ":")? color
 objdef : "obj" name "=" location (":" (modifier (',' modifier)*))? ":" color?
        | "obj" name "=" location "::"        (an empty object)
 objcmd : name ":" (action | branch | "[" branch+ "]")
-lonecmd : action | branch | "[" branch+ "]"        (no object; print is the only action that works)
+lonecmd : action | branch | "[" branch+ "]"        (no object; only print and changes work)
 branch : "[" condition "]" action
-action : color | command
+action : color | command | change
+change : name ":" expression        (the name of a variable)
 command : function        (any of them)
 function : "move(" speed "," axis "," time ")"
          | "create_collider(" ("CIRCLE" | "BOX") "," width "," height ")"
          | "print(" message ")"
          | "set_text(" message ")"
          | "is_pressed(" key ")"                  (gives true or false)
+         | "is_mb_pressed(" button ")"            (gives true or false)
          | "is_collided_with(" name? ")"          (gives true or false)
          | "get_fps()"                            (gives a number)
+         | name "(" (argument ("," argument)*)? ")"     (one defined with func)
 message : expression
 condition : expression        (has to be true or false)
 expression : sum (comparison sum)?
 sum : product (("+" | "-") product)*
 product : factor (("*" | "/") factor)*
-factor : number | '"' text '"' | CONSTANT | function | "-" factor | "(" expression ")"
+factor : number | '"' text '"' | CONSTANT | variable | function | "-" factor | "(" expression ")"
          (the function has to be one that gives a value)
 comparison : "==" | "!=" | "<" | ">" | "<=" | ">="
+button : "LMB" | "MMB" | "RMB"        (left, middle or right mouse button; quotes are optional)
 name : text | '"' text '"'
 
 
@@ -56,13 +63,38 @@ Every branch in a block needs a [condition]. A block can span several lines, one
 ]
 Lines inside a block start with '[' or ']'. Blank lines and comments are fine too.
 All functions are the same kind of thing and are called the same way. The only difference is that some
-give a value: is_pressed and is_collided_with give true or false, and get_fps gives a number. Those can
-be used anywhere a value like that can: print(is_pressed(W)), [is_pressed(A) != is_pressed(D)].
+give a value: is_pressed, is_mb_pressed and is_collided_with give true or false, and get_fps gives a number. Those can
+also be used anywhere a value like that can: print(is_pressed(W)), [is_pressed(A) != is_pressed(D)].
+'var' defines a variable: var pressed:is_pressed(A). It's worked out again each time it's used, so it
+always has the current value. It can be used anywhere its value fits, like (left, 10), radius(size),
+"player":shade or [pressed]. A variable can't be defined twice.
+'name:value' changes a variable: score:score + 1. The new value is worked out once and kept until the
+next change. By itself it happens once, at load. With a [condition] it happens once each time the
+condition becomes true, like print: "player":[is_collided_with("coin")]score:score + 1
+If the value uses DELTA it happens every frame instead, which makes a timer: timer:timer + DELTA
+A func can change variables too, but not its own variables or parameters.
+If a variable and an object have the same name, the name means the variable. Quotes make it the object.
+'func' defines a function, and 'ret' gives back its value:
+func add(a, b)
+    ret a + b
+endfunc
+A func with ret works like get_fps(): print(add(1, 2)). 'ret' ends the function, and can have a
+condition: [n < 2]ret 1. The function can use itself. Reaching the end without a ret is an error.
+A func without ret runs commands, and works like move(): "player":walk(150). Its commands act on the
+object it's called for, and only run while both the call's condition and their own are true.
+A func can do both. It runs its commands each time its value is worked out, so in a [condition] that's
+every frame. Called as a command, "player":hit(5), it runs like a variable change: once at load, once each
+time its [condition] becomes true, or every frame if it uses DELTA. Its value is then ignored.
+A func can have its own variables, which only exist inside it.
+Every script shares its variables and functions with the others, and their order doesn't matter.
+Names can't be reused, and upper and lower case are different. Parameters can have any free name.
+A key, object or color name that's the same as a variable or parameter means its value: after
+var jump:"space", is_pressed(jump) checks the space key. Quotes make it mean the name itself.
 A condition can compare two values: [get_fps() < 30], [2 == 2] or ["a" != "b"]. Each side can be any
 expression, and text needs quotes. '<', '>', '<=' and '>=' only work on numbers. Text never equals a number.
 A condition holds one comparison, unless the others are in parentheses: (1 < 2) == (3 < 4).
 'print' doesn't need an object: print("Hi") and [2 == 2]print("Hey!") work by themselves, and so do
-blocks of them. Everything else acts on an object, including is_collided_with.
+blocks of them. Changing a variable doesn't either. Everything else acts on an object, including is_collided_with.
 Commands without an object aren't imported, since 'import' only loads what's about one object.
 'create_collider' gives an object a collider centered on it, which moves with it. Width and height
 are full sizes in pixels. A CIRCLE with different width and height is an oval.
