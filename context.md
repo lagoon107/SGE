@@ -10,12 +10,12 @@ SGE is a small game engine written in Python with tkinter (standard library only
 |---|---|
 | `engine.py` | The whole engine. Run it with `python engine.py`. |
 | `grammar.txt` | The language reference: grammar first, then the rules in plain English. |
-| `scripts/` | The game scripts. Every `.gs` file here runs, except files that another script brings from. |
+| `scripts/` | The game scripts. Every `.gs` file here runs, except files that another script imports from. |
 | `scripts/starter.gs` | A blue player moved with WASD, and a red box that prints when the player hits it. |
 | `scripts/fps_counter.gs` | An FPS counter in the top-left corner. |
-| `vscode-sge/` | VS Code extension source and its packaged `.vsix`. Version 0.8.0 is installed. |
+| `vscode-sge/` | VS Code extension source and its packaged `.vsix`. Version 0.9.0 is installed. |
 
-There is no git repo, so there is no history to go back to.
+The project is a git repo. `scripts/` is ignored on purpose, so the scripts exist only on this computer.
 
 ## The language
 
@@ -30,7 +30,7 @@ obj "box" = MIDDLE:rect(40, 40):
     [is_pressed(D)]move(150, x, DELTA)
 ]
 
-bring "fps_counter" from fps_counter
+import "fps_counter" from fps_counter
 ```
 
 | Feature | Syntax | Worth knowing |
@@ -50,7 +50,7 @@ bring "fps_counter" from fps_counter
 | Debugging | `print(...)` | Goes to the terminal. With a condition, prints once each time it becomes true. |
 | Frame rate | `get_fps()` | Updates every half second. Works anywhere a number goes. |
 | Joining text | `"FPS: " + get_fps()` | Joins if either side is text, otherwise adds. |
-| Loading | `bring name from file` | No `.gs`. Runs every line about that object in the other file. |
+| Loading | `import name from file` | No `.gs`. Runs every line about that object in the other file. |
 
 ## What happened, in order
 
@@ -61,16 +61,17 @@ bring "fps_counter" from fps_counter
 5. **Separator changed from `\` to `:`** everywhere. `\` no longer works.
 6. **Removing the trailing colon from `obj` lines was started, then cancelled by the user and undone.** `obj "player" = (0,0):radius(20):` is still the correct form.
 7. **Text, `set_text()`, `get_fps()` and joining with `+`.**
-8. **`bring`.**
+8. **`bring`** (later renamed, see step 11).
 9. **Refactor of `engine.py`** with the code-simplifier agent, with no intended behavior change. `main()` is now tiny, and the file is split into labeled sections.
 10. **Major bug fixes** in `engine.py` and `grammar.txt` (see Bugs). The extension didn't need changes.
+11. **`bring` renamed to `import`** in the engine, grammar and extension (0.9.0). `bring` no longer works.
 
 ## Decisions to keep in mind
 
 The user specified the syntax. These behaviors were chosen while building it and explained to the user, who hasn't objected, but they weren't explicitly requested:
 
 - A conditional `print` fires once per change instead of about 60 times a second.
-- A file that something is brought from stops running by itself. Otherwise `bring` would do almost nothing, since every script runs automatically.
+- A file that something is imported from stops running by itself. Otherwise `import` would do almost nothing, since every script runs automatically.
 - Text starts white and stays in front of shapes. `fps_counter.gs` sets no color, and the player starts on top of it.
 
 The user set `THICK` to 20 (it was 12).
@@ -122,4 +123,4 @@ Discussed but not asked for:
 - Get the frame rate closer to 60.
 - Make colliders block movement.
 - Add a font size option for text.
-- Move the tests into the project and start a git repo.
+- Move the tests into the project.

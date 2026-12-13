@@ -1,7 +1,7 @@
 """SGE - a really simple game engine.
 
 Runs every .gs file in scripts/ and draws the result on an 800x800 grid.
-A file that another one brings objects from doesn't run by itself; only what's brought runs.
+A file that another one imports objects from doesn't run by itself; only what's imported runs.
 Coordinates: (0,0) is the top-left, x goes right, y goes down. 'middle' is (400,400).
 
 The code is in this order: settings and state, splitting text, expressions, parsing
@@ -235,8 +235,8 @@ def uses_delta(expr):
 
 NAME = r'("[^"]+"|[^\s":=]+)'  # a quoted name, or an unquoted one without spaces
 OBJ_DEF = re.compile(r"obj\s+" + NAME + r"\s*=\s*(.*)")   # obj Name = location:modifiers:[color]
-BRING = re.compile(r"bring\s+" + NAME + r"\s+from\s+" + NAME)  # bring Name from file
-BRING_ATTEMPT = re.compile(r"bring\s+[^\s:]")  # the start of a bring, even if the rest is wrong
+IMPORT = re.compile(r"import\s+" + NAME + r"\s+from\s+" + NAME)  # import Name from file
+IMPORT_ATTEMPT = re.compile(r"import\s+[^\s:]")  # the start of an import, even if the rest is wrong
 OBJ_CMD = re.compile(NAME + r"\s*:\s*(.*)")  # name:action
 TEXT = r'((?:"[^"]*"|[^\[\]"])*)'  # anything without brackets, except inside quotes
 ACTION = re.compile(r"(?:\[" + TEXT + r"\])?\s*(.*)")  # [condition]command
@@ -287,12 +287,12 @@ def match_object_command(line):
 
 
 def creates_object(line):
-    return bool(OBJ_DEF.fullmatch(line) or BRING.fullmatch(line))
+    return bool(OBJ_DEF.fullmatch(line) or IMPORT.fullmatch(line))
 
 
 def subject(line):
-    """The lowercased name of the object a statement defines, commands or brings, else None."""
-    m = OBJ_DEF.fullmatch(line) or BRING.fullmatch(line) or match_object_command(line)
+    """The lowercased name of the object a statement defines, commands or imports, else None."""
+    m = OBJ_DEF.fullmatch(line) or IMPORT.fullmatch(line) or match_object_command(line)
     return unquote(m.group(1)).lower() if m else None
 
 
@@ -824,13 +824,13 @@ class ScriptRunner:
                         for path in sorted(SCRIPTS.glob("*.gs"))}
         self.where = ""  # file:line being run, for error messages
         self.current = ""  # the script being run
-        self.used = set()  # scripts that have run, or had something brought from them
-        self.brought = set()  # (script, object) pairs that have already been brought
+        self.used = set()  # scripts that have run, or had something imported from them
+        self.imported = set()  # (script, object) pairs that have already been imported
         self.collision_checks = []  # (where, object name, target name), checked at the end
 
     def run_all(self):
-        sources = self.brought_from()
-        # Files nobody brings from run first. Any left unused after that only bring from
+        sources = self.imported_from()
+        # Files nobody imports from run first. Any left unused after that only import from
         # each other, so run those too or they'd never start.
         first = [key for key in self.scripts if key not in sources]
         rest = [key for key in self.scripts if key in sources]
@@ -841,12 +841,12 @@ class ScriptRunner:
         # Colliders can be created on a later line than the check, so this has to wait until now.
         self.report_missing_colliders()
 
-    def brought_from(self):
-        """The scripts that another script brings something from."""
+    def imported_from(self):
+        """The scripts that another script imports something from."""
         sources = set()
         for key, lines in self.scripts.items():
             for _, line in lines:
-                if m := BRING.fullmatch(line):
+                if m := IMPORT.fullmatch(line):
                     source = unquote(m.group(2)).lower()
                     if source != key:
                         sources.add(source)
@@ -861,13 +861,13 @@ class ScriptRunner:
                 self.run_statement(line)
             except (ValueError, tk.TclError) as e:
                 print(f"{self.where}: {e}", file=sys.stderr)
-        self.where, self.current = outer  # after a bring, carry on in the script that did it
+        self.where, self.current = outer  # after an import, carry on in the script that did it
 
     def run_statement(self, line):
-        if m := BRING.fullmatch(line):
-            self.bring(unquote(m.group(1)), unquote(m.group(2)))
-        elif BRING_ATTEMPT.match(line):
-            raise ValueError("bring needs: bring name from file")
+        if m := IMPORT.fullmatch(line):
+            self.import_object(unquote(m.group(1)), unquote(m.group(2)))
+        elif IMPORT_ATTEMPT.match(line):
+            raise ValueError("import needs: import name from file")
         elif m := OBJ_DEF.fullmatch(line):
             self.define_object(unquote(m.group(1)), m.group(2))
         elif m := match_object_command(line):
@@ -875,21 +875,21 @@ class ScriptRunner:
         else:
             self.paint(line)
 
-    def bring(self, name, file):
+    def import_object(self, name, file):
         """Run every statement about one object in another file, in order."""
         key = file.lower()
         if key not in self.scripts:
             hint = " (leave off the .gs)" if key.endswith(".gs") else ""
             raise ValueError(f'no script named "{file}"{hint}')
         if key == self.current:
-            raise ValueError("a file can't bring from itself")
+            raise ValueError("a file can't import from itself")
         self.used.add(key)
         lines = [(number, line) for number, line in self.scripts[key]
                  if subject(line) == name.lower()]
         if not any(creates_object(line) for _, line in lines):
             raise ValueError(f'{file}.gs has no object named "{name}"')
-        if (key, name.lower()) not in self.brought:  # bringing it twice still runs it once
-            self.brought.add((key, name.lower()))
+        if (key, name.lower()) not in self.imported:  # importing it twice still runs it once
+            self.imported.add((key, name.lower()))
             self.run_lines(key, lines)
 
     def define_object(self, name, definition):

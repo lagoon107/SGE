@@ -1,6 +1,6 @@
 program : (stmt ("\n" stmt)*)?
-stmt : paint | objdef | objcmd | bring
-bring : "bring" name "from" file        (file: a script's name without .gs)
+stmt : paint | objdef | objcmd | import
+import : "import" name "from" file        (file: a script's name without .gs)
 paint : location (":" (modifier (',' modifier)*) ":")? color
 objdef : "obj" name "=" location (":" (modifier (',' modifier)*))? ":" color?
 objcmd : name ":" (action | branch | "[" branch+ "]")
@@ -18,10 +18,10 @@ name : text | '"' text '"'
 '//' starts a comment: everything from it to the end of the line is ignored.
 It can be a whole line or follow a statement. A '//' inside quotes is not a comment.
 'color' is a standard list of most colors ('red', 'green', 'blue', etc.)
-'bring' loads an object from another script: bring "fps_counter" from fps_counter
+'import' loads an object from another script: import "fps_counter" from fps_counter
 It runs every line about that object in the other file: its definition and all its commands.
-A file that another one brings from doesn't run by itself; only the objects brought from it do.
-Every other file still runs. Bringing the same object more than once only runs it once.
+A file that another one imports from doesn't run by itself; only the objects imported from it do.
+Every other file still runs. Importing the same object more than once only runs it once.
 Quotes are optional everywhere: F and "F", player and "player" mean the same thing.
 Quotes are only needed when a name has spaces ("Big Guy").
 Object names and key names are case-insensitive.

@@ -4,7 +4,7 @@
   "scopeName": "source.sge",
   "patterns": [
     { "include": "#comment" },
-    { "include": "#bring" },
+    { "include": "#import" },
     { "include": "#objdef" },
     { "include": "#objname" },
     { "include": "#body" }
@@ -14,9 +14,9 @@
       "name": "comment.line.double-slash.sge",
       "match": "//.*$"
     },
-    "bring": {
-      "comment": "bring Name from file",
-      "match": "^\\s*(bring)\\s+(\"[^\"]*\"|[^\\s\":=]+)\\s+(from)\\s+(\"[^\"]*\"|[^\\s\":=]+)",
+    "import": {
+      "comment": "import Name from file",
+      "match": "^\\s*(import)\\s+(\"[^\"]*\"|[^\\s\":=]+)\\s+(from)\\s+(\"[^\"]*\"|[^\\s\":=]+)",
       "captures": {
         "1": { "name": "keyword.control.import.sge" },
         "2": { "name": "entity.name.type.sge" },

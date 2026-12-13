@@ -276,18 +276,18 @@ async function scriptNames(document) {
   return [...new Set(uris.filter(u => u.toString() !== document.uri.toString()).map(stem))].sort();
 }
 
-/** Suggestions inside `bring name from file`, or null if the line isn't a bring. */
-async function bringItems(document, before) {
+/** Suggestions inside `import name from file`, or null if the line isn't an import. */
+async function importItems(document, before) {
   const quote = (n, quoted) => !quoted && /\s/.test(n) ? `"${n}"` : n;
-  let m = /^\s*bring\s+(?:"[^"]*"|[^\s":]+)\s+from\s+("?)[^"]*$/.exec(before);
+  let m = /^\s*import\s+(?:"[^"]*"|[^\s":]+)\s+from\s+("?)[^"]*$/.exec(before);
   if (m) {
     return (await scriptNames(document)).map(n =>
       item(n, K.File, { insert: quote(n, m[1]), detail: "script" }));
   }
-  if (/^\s*bring\s+(?:"[^"]*"|[^\s":]+)\s+\w*$/.test(before)) {
+  if (/^\s*import\s+(?:"[^"]*"|[^\s":]+)\s+\w*$/.test(before)) {
     return [item("from", K.Keyword, { insert: "from ", command: RETRIGGER })];
   }
-  m = /^\s*bring\s+("?)[^":]*$/.exec(before);
+  m = /^\s*import\s+("?)[^":]*$/.exec(before);
   if (m) {
     return (await objectNames(document)).map(n =>
       item(n, K.Class, { insert: m[1] ? n : `"${n}"`, detail: "object" }));
@@ -304,8 +304,8 @@ async function provide(document, position) {
     before = block + before;
   }
 
-  const bring = await bringItems(document, before);
-  if (bring) return bring;
+  const imports = await importItems(document, before);
+  if (imports) return imports;
 
   const { parts, inQuotes } = segments(before);
   const seg = parts.length - 1;          // which colon-separated section the cursor is in
@@ -355,11 +355,11 @@ async function provide(document, position) {
             "An object is invisible until it is given a color.",
           sort: "0",
         }),
-        item("bring", K.Keyword, {
-          insert: "bring ",
-          detail: "bring name from file",
+        item("import", K.Keyword, {
+          insert: "import ",
+          detail: "import name from file",
           doc: "Load an object, with all its commands, from another script.\n\n" +
-            "`bring \"fps_counter\" from fps_counter`",
+            "`import \"fps_counter\" from fps_counter`",
           sort: "0",
           command: RETRIGGER,
         }),
