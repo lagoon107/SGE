@@ -8,12 +8,21 @@ objcmd : name ":" (action | branch | "[" branch+ "]")
 lonecmd : action | branch | "[" branch+ "]"        (no object; print is the only action that works)
 branch : "[" condition "]" action
 action : color | command
-command : "move(" speed "," axis "," time ")"
-        | "create_collider(" ("CIRCLE" | "BOX") "," width "," height ")"
-        | "print(" message ")"
-        | "set_text(" message ")"
-message : value ("+" value)*        (value: "text", a number, a CONSTANT or get_fps())
-condition : "is_pressed(" key ")" | "is_collided_with(" name? ")" | value comparison value
+command : function        (any of them)
+function : "move(" speed "," axis "," time ")"
+         | "create_collider(" ("CIRCLE" | "BOX") "," width "," height ")"
+         | "print(" message ")"
+         | "set_text(" message ")"
+         | "is_pressed(" key ")"                  (gives true or false)
+         | "is_collided_with(" name? ")"          (gives true or false)
+         | "get_fps()"                            (gives a number)
+message : expression
+condition : expression        (has to be true or false)
+expression : sum (comparison sum)?
+sum : product (("+" | "-") product)*
+product : factor (("*" | "/") factor)*
+factor : number | '"' text '"' | CONSTANT | function | "-" factor | "(" expression ")"
+         (the function has to be one that gives a value)
 comparison : "==" | "!=" | "<" | ">" | "<=" | ">="
 name : text | '"' text '"'
 
@@ -46,9 +55,12 @@ Every branch in a block needs a [condition]. A block can span several lines, one
     [is_pressed(D)]move(150, x, DELTA)
 ]
 Lines inside a block start with '[' or ']'. Blank lines and comments are fine too.
+All functions are the same kind of thing and are called the same way. The only difference is that some
+give a value: is_pressed and is_collided_with give true or false, and get_fps gives a number. Those can
+be used anywhere a value like that can: print(is_pressed(W)), [is_pressed(A) != is_pressed(D)].
 A condition can compare two values: [get_fps() < 30], [2 == 2] or ["a" != "b"]. Each side can be any
 expression, and text needs quotes. '<', '>', '<=' and '>=' only work on numbers. Text never equals a number.
-A condition holds one comparison.
+A condition holds one comparison, unless the others are in parentheses: (1 < 2) == (3 < 4).
 'print' doesn't need an object: print("Hi") and [2 == 2]print("Hey!") work by themselves, and so do
 blocks of them. Everything else acts on an object, including is_collided_with.
 Commands without an object aren't imported, since 'import' only loads what's about one object.

@@ -7,7 +7,7 @@ Coordinates: (0,0) is the top-left, x goes right, y goes down. 'middle' is (400,
 Run it with --uncapped to remove the frame rate limit and see how fast it can go.
 
 The code is in this order: settings and state, splitting text, expressions, parsing
-statements, shapes, colliders and conditions, objects, commands, running scripts,
+statements, shapes, colliders, objects, functions, running scripts,
 the main loop. The window, keyboard and drawing are in renderer.py.
 """
 import functools
@@ -16,6 +16,7 @@ import operator
 import re
 import sys
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -41,8 +42,17 @@ FPS_PERIOD = 0.5  # seconds to average the fps over, so the number is readable
 SCRIPTS = Path(__file__).parent / "scripts"
 
 STATS = {"fps": 0}  # measured by the main loop; 0 until the first half second has passed
-# Built-in functions that give a value. Usable anywhere a number goes.
-FUNCTIONS = {"get_fps": lambda: STATS["fps"]}
+
+@dataclass
+class Function:
+    """Anything scripts call as name(...). They all work the same way; the only difference is
+    that some give a value, which makes them usable in conditions and other expressions."""
+    run: Callable  # run(obj, args) if it gives a value, else run(obj, where, condition, args)
+    gives_value: bool = False
+    needs_object: bool = True
+
+
+FUNCTIONS = {}  # name -> Function; filled in under Functions
 
 PRESSED = set()  # lowercased names of the keys currently held down
 OBJECTS = {}  # lowercased name -> GameObject or TextObject (names are case-insensitive)
@@ -75,7 +85,7 @@ def split_outside_quotes(text, sep):
     return split_at(text, [i for i, ch in enumerate(mask_quotes(text)) if ch == sep])
 
 
-def split_modifiers(text):
+def split_arguments(text):
     """Split on commas that aren't inside parentheses or quotes."""
     cuts, depth = [], 0
     for i, ch in enumerate(mask_quotes(text)):
@@ -85,7 +95,11 @@ def split_modifiers(text):
             depth -= 1
         elif ch == "," and depth == 0:
             cuts.append(i)
-    parts = [part.strip() for part in split_at(text, cuts)]
+    return [part.strip() for part in split_at(text, cuts)]
+
+
+def split_modifiers(text):
+    parts = split_arguments(text)
     if not parts[-1]:  # no modifiers at all, or a comma at the end
         parts.pop()
     return parts
@@ -108,6 +122,8 @@ def as_text(value):
     """Numbers are shown with at most 2 decimals, and none if they're whole."""
     if isinstance(value, str):
         return value
+    if isinstance(value, bool):
+        return "true" if value else "false"
     return f"{value:.2f}".rstrip("0").rstrip(".")
 
 
@@ -115,20 +131,45 @@ def require_number(value, text):
     """Check that a value worked out from some text is a number, and return it."""
     if isinstance(value, str):
         raise ValueError(f"expected a number, not text, in {text!r}")
+    if isinstance(value, bool):
+        raise ValueError(f"expected a number, not true or false, in {text!r}")
     if not math.isfinite(value):
         raise ValueError(f"the result is too big in {text!r}")
     return value
 
 
+def is_equal(a, b):
+    """Values of different kinds are never equal, so true isn't the same as 1."""
+    return isinstance(a, bool) == isinstance(b, bool) and a == b
+
+
+# What each comparison does, and whether it only works on numbers.
+COMPARISONS = {
+    "==": (is_equal, False), "!=": (lambda a, b: not is_equal(a, b), False),
+    "<": (operator.lt, True), ">": (operator.gt, True),
+    "<=": (operator.le, True), ">=": (operator.ge, True),
+}
+
+
+def check_object(name, obj):
+    """Raise an error if something that acts on an object was used without one."""
+    if not isinstance(obj, SceneObject):
+        raise ValueError(f"{name} needs an object, like name:{name}")
+
+
 class Expression:
     """Reads an expression. Each method reads one part of the grammar and returns a function
-    that works out its value, so the text is only read once however often it's needed."""
+    that works out its value, so the text is only read once however often it's needed.
 
-    TOKEN = re.compile(r'"[^"]*"|\d+(?:\.\d+)?|[A-Za-z_]\w*|[-+*/()]|\S')
+    Those functions take the object the expression is for, or None."""
+
+    TOKEN = re.compile(r'"[^"]*"|\d+(?:\.\d+)?|[A-Za-z_]\w*|[=!<>]=|\S')
 
     def __init__(self, text):
         self.text = text
-        self.tokens = self.TOKEN.findall(text)
+        found = list(self.TOKEN.finditer(text))
+        self.tokens = [match.group() for match in found]
+        self.spans = [match.span() for match in found]
         self.pos = 0
 
     def peek(self):
@@ -143,10 +184,20 @@ class Expression:
         return require_number(value, self.text)
 
     def whole(self):
-        """The entire text: one sum with nothing left over."""
-        value = self.sum()
+        """The entire text: one comparison with nothing left over."""
+        value = self.comparison()
         if self.peek() is not None:
             raise ValueError(f"unexpected {self.peek()!r} in {self.text!r}")
+        return value
+
+    def comparison(self):  # sum (('=='|'!='|'<'|'>'|'<='|'>=') sum)?
+        value = self.sum()
+        if self.peek() in COMPARISONS:
+            value = functools.partial(self.compare, self.take(), value, self.sum())
+            if self.peek() in COMPARISONS:
+                raise ValueError(f"only one comparison at a time in {self.text!r}")
+        if self.peek() == "=":
+            raise ValueError(f"use == to compare, not =, in {self.text!r}")
         return value
 
     def sum(self):  # product (('+'|'-') product)*
@@ -163,87 +214,106 @@ class Expression:
             value = functools.partial(combine, value, self.factor())
         return value
 
-    def factor(self):  # number | "text" | CONSTANT | function '(' ')' | '-' factor | '(' sum ')'
+    def factor(self):  # number | "text" | CONSTANT | function call | '-' factor | '(' comparison ')'
         if self.peek() is None:
             raise ValueError(f"incomplete expression: {self.text!r}")
         token = self.take()
         if token == "-":
             return functools.partial(self.negate, self.factor())
         if token == "(":
-            value = self.sum()
+            value = self.comparison()
             if self.peek() != ")":
                 raise ValueError(f"missing ')' in {self.text!r}")
             self.take()
             return value
         if token[0].isdigit():
             number = float(token)
-            return lambda: number
+            return lambda obj: number
         if len(token) > 1 and token[0] == '"':
-            return lambda: token[1:-1]
+            return lambda obj: token[1:-1]
         if self.peek() == "(" and re.match(r"[A-Za-z_]", token):
             return self.call(token)
         if token.isupper():
             if token not in CONSTANTS:
                 raise ValueError(f"unknown constant: {token}")
-            return lambda: CONSTANTS[token]  # looked up each time, since DELTA changes
+            return lambda obj: CONSTANTS[token]  # looked up each time, since DELTA changes
         raise ValueError(f"unexpected {token!r} in {self.text!r}")
 
-    def call(self, name):  # the '(' ')' after a function's name
-        if name not in FUNCTIONS:
-            raise ValueError(f"unknown function: {name}")
-        self.take()
-        if self.peek() != ")":
-            raise ValueError(f"{name} doesn't take any arguments")
-        self.take()
-        return FUNCTIONS[name]
+    def call(self, name):  # the '(' arguments ')' after a function's name
+        function = find_function(name)
+        if not function.gives_value:
+            raise ValueError(f"{name} doesn't give a value, so it can't be used in {self.text!r}")
+        _, start = self.spans[self.pos]
+        depth = 0
+        while True:
+            if self.peek() is None:
+                raise ValueError(f"missing ')' in {self.text!r}")
+            depth += {"(": 1, ")": -1}.get(self.take(), 0)
+            if depth == 0:
+                break
+        end, _ = self.spans[self.pos - 1]
+        args = split_arguments(self.text[start:end])
+
+        def value(obj):
+            if function.needs_object:
+                check_object(f"{name}()", obj)
+            return function.run(obj, args)
+        return value
 
     # These work out a value. left, right and value are functions returned by the methods above.
 
-    def add(self, left, right):
-        a, b = left(), right()
+    def add(self, left, right, obj):
+        a, b = left(obj), right(obj)
         if isinstance(a, str) or isinstance(b, str):
             return as_text(a) + as_text(b)
-        return a + b
+        return self.number(a) + self.number(b)
 
-    def subtract(self, left, right):
-        a, b = left(), right()
+    def subtract(self, left, right, obj):
+        a, b = left(obj), right(obj)
         return self.number(a) - self.number(b)
 
-    def multiply(self, left, right):
-        return self.number(left()) * self.number(right())
+    def multiply(self, left, right, obj):
+        return self.number(left(obj)) * self.number(right(obj))
 
-    def divide(self, left, right):
-        a, b = self.number(left()), self.number(right())
+    def divide(self, left, right, obj):
+        a, b = self.number(left(obj)), self.number(right(obj))
         if b == 0:
             raise ValueError(f"division by zero in {self.text!r}")
         return a / b
 
-    def negate(self, value):
-        return -self.number(value())
+    def negate(self, value, obj):
+        return -self.number(value(obj))
+
+    def compare(self, symbol, left, right, obj):
+        compare, numbers_only = COMPARISONS[symbol]
+        a, b = left(obj), right(obj)
+        if numbers_only:
+            a, b = self.number(a), self.number(b)
+        return compare(a, b)
 
 
 @functools.lru_cache(maxsize=None)
 def read_expression(text):
-    """The function that works out an expression's value."""
+    """The function that works out an expression's value for an object."""
     return Expression(text).whole()
 
 
-def compute(text):
-    """Evaluate an expression: numbers, CONSTANTS, functions(), "text", + - * /, parentheses.
-    Normal precedence (* and / before + and -). '+' joins if either side is text."""
-    return read_expression(text)()
+def compute(text, obj=None):
+    """Evaluate an expression: numbers, CONSTANTS, functions(), "text", + - * /, parentheses and
+    comparisons. Normal precedence (* and / before + and -). '+' joins if either side is text."""
+    return read_expression(text)(obj)
 
 
-def evaluate(text, whole=True):
+def evaluate(text, whole=True, obj=None):
     """Compute an expression that must be a number. Truncated to a whole one unless whole=False."""
-    value = require_number(compute(text), text)
+    value = require_number(compute(text, obj), text)
     return int(value) if whole else value
 
 
-def text_value(source):
+def text_value(source, obj=None):
     """Work out a text argument like "FPS: " + get_fps(). Plain words don't need quotes."""
     try:
-        return as_text(compute(source))
+        return as_text(compute(source, obj))
     except ValueError:
         if '"' in source or "(" in source:
             raise
@@ -268,10 +338,15 @@ ACTION = re.compile(r"(?:\[" + TEXT + r"\])?\s*(.*)")  # [condition]command
 BLOCK_START = re.compile(r"\[\s*(?:\[|$)")  # '[[', or a '[' that ends its line
 BRANCH = re.compile(r"\s*\[" + TEXT + r"\]" + TEXT)  # one [condition]command inside a block
 
-# The start of a command without an object: [condition]command, or a command by itself.
-NO_OBJECT = re.compile(r"\[|(?:print|move|create_collider|set_text)\s*\(")
+CALL_START = re.compile(r"(\w+)\s*\(")  # name(
 
 MIDDLE_NAMES = ("middle", "MIDDLE")
+
+
+def has_no_object(line):
+    """True for [condition]command, or a function call by itself."""
+    m = CALL_START.match(line)
+    return line.startswith("[") or bool(m and m.group(1) in FUNCTIONS)
 
 
 def bracket_depth(text):
@@ -292,7 +367,7 @@ def statements(text):
         start, stmt = i, lines[i]
         i += 1
         m = OBJ_CMD.fullmatch(stmt)
-        action = stmt if NO_OBJECT.match(stmt) else m.group(2) if m else ""
+        action = stmt if has_no_object(stmt) else m.group(2) if m else ""
         if BLOCK_START.match(action):
             depth = bracket_depth(action)
             while depth > 0 and i < len(lines) and (not lines[i] or lines[i][0] in "[]"):
@@ -311,7 +386,7 @@ def is_location(text):
 
 def match_object_command(line):
     """Match name:action. A paint statement looks the same but starts with a location."""
-    if NO_OBJECT.match(line):
+    if has_no_object(line):
         return None
     m = OBJ_CMD.fullmatch(line)
     return m if m and not is_location(m.group(1)) else None
@@ -342,14 +417,14 @@ def parse_call(text):
     m = re.fullmatch(r"(\w+)\((.*)\)", text.strip())
     if not m:
         raise ValueError(f"bad modifier: {text!r}")
-    return m.group(1), split_outside_quotes(m.group(2), ",")
+    return m.group(1), split_arguments(m.group(2))
 
 
 def one_text(name, args):
     """Check that a function that takes text got exactly one argument, and return it."""
     if len(args) != 1:
         raise ValueError(f"{name} needs one message; put quotes around it if it has commas")
-    return args[0].strip()
+    return args[0]
 
 
 def resolve_arg(arg):
@@ -360,13 +435,12 @@ def resolve_arg(arg):
     return str(evaluate(arg))
 
 
-def parse_modifier(text, raw_args=False):
-    """Parse name(arg, arg, ...). Args are evaluated as numbers unless raw_args is set."""
+def parse_modifier(text):
+    """Parse name(arg, arg, ...) in a shape or text, working out the arguments."""
     name, args = parse_call(text)
     if name == "text":
         return name, [text_value(one_text(name, args))]
-    args = [unquote(arg) for arg in args]
-    return name, args if raw_args else [resolve_arg(arg) for arg in args]
+    return name, [resolve_arg(arg) for arg in args]
 
 
 def parse_stmt(text):
@@ -477,7 +551,7 @@ def cells(loc, mods, clip=True):
     return {(cx, cy) for cx, cy in shape if 0 <= cx < SIZE and 0 <= cy < SIZE}
 
 
-# ---- Colliders and conditions ----
+# ---- Colliders ----
 
 # Directions from 0 to 90 degrees, used to look for a gap between two colliders. Straight
 # across and straight down come first, since most gaps show up there.
@@ -501,14 +575,14 @@ class Collider:
         return math.hypot(self.half_w * ux, self.half_h * uy)
 
 
-def parse_collider(args):
+def parse_collider(args, obj):
     if len(args) != 3:
         raise ValueError("create_collider needs (CIRCLE|BOX, width, height)")
     kind = args[0].upper()
     if kind not in ("CIRCLE", "BOX"):
         raise ValueError(f"unknown collider type: {args[0]!r} (use CIRCLE or BOX)")
-    width = evaluate(args[1], whole=False)
-    height = evaluate(args[2], whole=False)
+    width = evaluate(args[1], whole=False, obj=obj)
+    height = evaluate(args[2], whole=False, obj=obj)
     if width <= 0 or height <= 0:
         raise ValueError("a collider's width and height must be more than 0")
     return Collider(kind, width, height)
@@ -613,86 +687,12 @@ def is_collided_with(obj, target):
     return any(collides(obj, other) for other in GRID.near(obj))
 
 
-@dataclass
-class Condition:
-    """A check in the [ ] before a command, like is_pressed(F)."""
-    name: str
-    arg: str  # the key for is_pressed, the object name (or "") for is_collided_with
-
-
-# What each comparison does, and whether it only works on numbers.
-COMPARISONS = {
-    "==": (operator.eq, False), "!=": (operator.ne, False),
-    "<": (operator.lt, True), ">": (operator.gt, True),
-    "<=": (operator.le, True), ">=": (operator.ge, True),
-}
-
-
-@dataclass
-class Comparison:
-    """Two expressions compared in the [ ] before a command, like get_fps() < 30."""
-    left: str
-    symbol: str
-    right: str
-
-    def is_true(self):
-        compare, numbers_only = COMPARISONS[self.symbol]
-        left, right = compute(self.left), compute(self.right)
-        if numbers_only:
-            require_number(left, self.left)
-            require_number(right, self.right)
-        return compare(left, right)
-
-
-def parse_comparison(text):
-    """Read left symbol right, or return None if there's nothing being compared."""
-    masked = mask_quotes(text)
-    found = list(re.finditer(r"[=!]=|[<>]=?", masked))
-    if not found:
-        if "=" in masked:
-            raise ValueError(f"use == to compare, not =, in {text!r}")
-        return None
-    if len(found) > 1:
-        raise ValueError(f"a condition can only have one comparison: {text!r}")
-    start, end = found[0].span()
-    comparison = Comparison(text[:start].strip(), text[start:end], text[end:].strip())
-    comparison.is_true()  # worked out here just so its errors show at load
-    return comparison
-
-
-def parse_condition(text):
-    # Names can have symbols in them, so checks like is_collided_with(a<b) are ruled out first.
-    if not re.fullmatch(r"\s*(is_pressed|is_collided_with)\s*\([^()]*\)\s*", mask_quotes(text)):
-        comparison = parse_comparison(text)
-        if comparison:
-            return comparison
-    name, args = parse_modifier(text, raw_args=True)
-    if name not in ("is_pressed", "is_collided_with"):
-        raise ValueError(f"unknown condition: {name}")
-    if name == "is_pressed" and (len(args) != 1 or not args[0]):
-        raise ValueError("is_pressed needs (key)")
-    if name == "is_collided_with" and len(args) != 1:
-        raise ValueError("is_collided_with needs () or (object name)")
-    return Condition(name, args[0])
-
-
-def is_true(condition, obj):
-    """Check a condition for an object. A command without one (None) always runs."""
-    if condition is None:
-        return True
-    if isinstance(condition, Comparison):
-        return condition.is_true()
-    if condition.name == "is_pressed":
-        return condition.arg.lower() in PRESSED
-    return is_collided_with(obj, condition.arg)
-
-
 # ---- Objects ----
 
 @dataclass
 class Move:
     where: str  # file:line of the command, for error messages
-    condition: Condition  # or None
+    condition: str  # an expression, or None
     speed: str  # speed and time are expressions, worked out again every frame
     axis: str
     time: str
@@ -702,7 +702,7 @@ class Move:
 @dataclass
 class Print:
     where: str  # file:line of the command, for error messages
-    condition: Condition
+    condition: str  # an expression
     message: str  # an expression
     was_true: bool = False  # was the condition true last frame
 
@@ -720,7 +720,7 @@ class CommandRunner:
         Expressions are checked at load, but can still fail later, like 1 / (get_fps() - 4).
         """
         try:
-            if is_true(condition, self):
+            if condition is None or compute(condition, self):
                 action(*args)
         except ValueError as e:
             message = f"{where}: {e}"
@@ -735,9 +735,9 @@ class CommandRunner:
     def update_print(self, entry):
         """Print once each time the condition becomes true, not every frame."""
         was_true = entry.was_true
-        entry.was_true = is_true(entry.condition, self)
+        entry.was_true = compute(entry.condition, self)
         if entry.was_true and not was_true:
-            print(text_value(entry.message), flush=True)
+            print(text_value(entry.message, self), flush=True)
 
 
 NO_OBJECT_COMMANDS = CommandRunner()  # the commands that aren't about any object
@@ -808,14 +808,14 @@ class SceneObject(CommandRunner):
         self.redraw()
 
     def update_text(self, text):
-        self.set_text(text_value(text))
+        self.set_text(text_value(text, self))
 
     def update_move(self, move, dt):
         # Speed and time are re-evaluated every frame so DELTA stays current.
-        speed = evaluate(move.speed, whole=False)
+        speed = evaluate(move.speed, whole=False, obj=self)
         if uses_delta(move.time):
             # A per-frame time: move for up to this long this frame.
-            step = min(dt, max(0.0, evaluate(move.time, whole=False)))
+            step = min(dt, max(0.0, evaluate(move.time, whole=False, obj=self)))
         else:
             # A fixed total: counts down, and only while the move is active.
             if move.time_left <= 0:
@@ -876,12 +876,84 @@ class EmptyObject(SceneObject):
         super().__init__(renderer, None, *loc)
 
 
-# ---- Commands ----
-# Each command_ function runs a command now, or stores it on the object to be checked every
-# frame. Stored expressions are worked out here too, just so their errors show at load.
+# ---- Functions ----
+# The ones that give a value work it out each time they're used. The others run now, or store
+# what to do on the object so it's checked every frame. Stored expressions are worked out here
+# too, just so their errors show at load.
 
-def command_color(obj, where, condition, color):
+def find_function(name):
+    if name not in FUNCTIONS:
+        raise ValueError(f"unknown function: {name}")
+    return FUNCTIONS[name]
+
+
+def get_fps(obj, args):
+    if any(args):
+        raise ValueError("get_fps doesn't take any arguments")
+    return STATS["fps"]
+
+
+def is_pressed(obj, args):
+    if len(args) != 1 or not args[0]:
+        raise ValueError("is_pressed needs (key)")
+    return unquote(args[0]).lower() in PRESSED
+
+
+def check_collision(obj, args):
+    if len(args) != 1:
+        raise ValueError("is_collided_with needs () or (object name)")
+    return is_collided_with(obj, unquote(args[0]))
+
+
+def move(obj, where, condition, args):
+    args = [unquote(arg) for arg in args]
+    if len(args) != 3 or args[1] not in ("x", "y"):
+        raise ValueError("move needs (speed, x|y, time)")
+    speed, axis, seconds = args
+    evaluate(speed, obj=obj)
+    total = evaluate(seconds, whole=False, obj=obj)
+    obj.moves.append(Move(where, condition, speed, axis, seconds, total))
+
+
+def create_collider(obj, where, condition, args):
+    collider = parse_collider([unquote(arg) for arg in args], obj)
+    if condition:
+        obj.colliders.append((where, condition, collider))
+    else:
+        obj.set_collider(collider)
+
+
+def print_message(obj, where, condition, args):
+    message = one_text("print", args)
+    text = text_value(message, obj)
+    if condition:
+        obj.prints.append(Print(where, condition, message))
+    else:
+        print(text, flush=True)
+
+
+def set_text(obj, where, condition, args):
+    message = one_text("set_text", args)
+    text_value(message, obj)
+    if not isinstance(obj, TextObject):
+        raise ValueError("set_text only works on objects made with text()")
+    obj.texts.append((where, condition, message))
+
+
+FUNCTIONS.update({
+    "get_fps": Function(get_fps, gives_value=True, needs_object=False),
+    "is_pressed": Function(is_pressed, gives_value=True, needs_object=False),
+    "is_collided_with": Function(check_collision, gives_value=True),
+    "move": Function(move),
+    "create_collider": Function(create_collider),
+    "print": Function(print_message, needs_object=False),
+    "set_text": Function(set_text),
+})
+
+
+def set_color(obj, where, condition, color):
     parse_color(color)  # raises an error for unknown colors
+    check_object(color, obj)
     if isinstance(obj, EmptyObject):
         raise ValueError("an empty object has nothing to color")
     if condition:
@@ -890,59 +962,38 @@ def command_color(obj, where, condition, color):
         obj.set_color(color)
 
 
-def command_move(obj, where, condition, args):
-    if len(args) != 3 or args[1] not in ("x", "y"):
-        raise ValueError("move needs (speed, x|y, time)")
-    speed, axis, seconds = args
-    evaluate(speed)
-    total = evaluate(seconds, whole=False)
-    obj.moves.append(Move(where, condition, speed, axis, seconds, total))
-
-
-def command_create_collider(obj, where, condition, args):
-    collider = parse_collider(args)
-    if condition:
-        obj.colliders.append((where, condition, collider))
-    else:
-        obj.set_collider(collider)
-
-
-def command_print(obj, where, condition, message):
-    text = text_value(message)
-    if condition:
-        obj.prints.append(Print(where, condition, message))
-    else:
-        print(text, flush=True)
-
-
-def command_set_text(obj, where, condition, message):
-    text_value(message)
-    if not isinstance(obj, TextObject):
-        raise ValueError("set_text only works on objects made with text()")
-    obj.texts.append((where, condition, message))
+def check_condition(condition, obj):
+    """Work out a condition once, so its errors show at load."""
+    if not isinstance(compute(condition, obj), bool):
+        raise ValueError(f"a condition has to be true or false, like 1 < 2, not {condition!r}")
 
 
 def run_command(obj, where, condition, command):
+    """Run a function call or a color. The condition is an expression, or None."""
+    if not command:
+        raise ValueError("there's no command to run")
+    if command.startswith("["):
+        raise ValueError("missing ']' at the end of the condition")
     if "(" not in command:
-        command_color(obj, where, condition, unquote(command))
+        set_color(obj, where, condition, unquote(command))
         return
-    name, args = parse_modifier(command, raw_args=True)
-    if name == "move":
-        command_move(obj, where, condition, args)
-    elif name == "create_collider":
-        command_create_collider(obj, where, condition, args)
-    elif name in ("print", "set_text"):
-        # parse_modifier removes quotes, but a message needs them to tell text from numbers.
-        message = one_text(name, parse_call(command)[1])
-        if name == "print":
-            command_print(obj, where, condition, message)
-        else:
-            command_set_text(obj, where, condition, message)
-    else:
-        raise ValueError(f"unknown command: {name}")
+    name, args = parse_call(command)
+    function = find_function(name)
+    if function.gives_value:
+        compute(command, obj)  # allowed, like any function, but nothing uses the value
+        return
+    if function.needs_object:
+        check_object(f"{name}()", obj)
+    function.run(obj, where, condition, args)
 
 
 # ---- Running scripts ----
+
+def collision_targets(text):
+    """The argument of each is_collided_with(...) in some text."""
+    return [unquote(text[m.start(1):m.end(1)])
+            for m in re.finditer(r"\bis_collided_with\s*\(([^()]*)\)", mask_quotes(text))]
+
 
 def read_script(path):
     """Scripts are UTF-8. Bytes that aren't are shown as a replacement character, not an error."""
@@ -1005,8 +1056,8 @@ class ScriptRunner:
             raise ValueError("import needs: import name from file")
         elif m := OBJ_DEF.fullmatch(line):
             self.define_object(unquote(m.group(1)), m.group(2))
-        elif NO_OBJECT.match(line):
-            self.command_without_object(line)
+        elif has_no_object(line):
+            self.run_actions(NO_OBJECT_COMMANDS, line)
         elif m := match_object_command(line):
             self.command_object(unquote(m.group(1)), m.group(2))
         else:
@@ -1063,26 +1114,17 @@ class ScriptRunner:
             raise ValueError(f'no object named "{name}"')
         if ":" in mask_quotes(action_text):
             raise ValueError("modifiers aren't applicable to objects")
-        for cond_text, command in parse_actions(action_text):
-            condition = None if cond_text is None else parse_condition(cond_text)
-            if isinstance(condition, Condition) and condition.name == "is_collided_with":
-                self.collision_checks.append((self.where, name.lower(), condition.arg))
-            run_command(obj, self.where, condition, command)
+        self.run_actions(obj, action_text, name.lower())
 
-    def command_without_object(self, action_text):
-        """Run a command that isn't about an object. Only print makes sense without one."""
-        for cond_text, command in parse_actions(action_text):
-            condition = None if cond_text is None else parse_condition(cond_text)
-            if isinstance(condition, Condition) and condition.name == "is_collided_with":
-                raise ValueError("is_collided_with needs an object: name:[is_collided_with()]...")
-            if not command:
-                raise ValueError(f"[{cond_text}] has no command")
-            if command.startswith("["):
-                raise ValueError("missing ']' at the end of the condition")
-            name = command.split("(")[0].strip()
-            if name != "print":
-                raise ValueError(f"{name!r} needs an object: name:{command}")
-            run_command(NO_OBJECT_COMMANDS, self.where, condition, command)
+    def run_actions(self, obj, action_text, name=None):
+        """Run commands for an object, or for NO_OBJECT_COMMANDS."""
+        for condition, command in parse_actions(action_text):
+            if condition is not None:
+                check_condition(condition, obj)
+            if name:
+                for target in collision_targets(f"{condition or ''} {command}"):
+                    self.collision_checks.append((self.where, name, target))
+            run_command(obj, self.where, condition, command)
 
     def paint(self, line):
         loc, mods, color = parse_stmt(line)

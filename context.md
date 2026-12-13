@@ -16,7 +16,7 @@ SGE is a small game engine written in Python. It uses pygame-ce for the window, 
 | `scripts/` | The game scripts. Every `.gs` file here runs, except files that another script imports from. |
 | `scripts/starter.gs` | A blue player moved with WASD, and a red box that prints when the player hits it. |
 | `scripts/fps_counter.gs` | An FPS counter in the top-left corner. |
-| `vscode-sge/` | VS Code extension source and its packaged `.vsix`. Version 0.10.0 is installed. |
+| `vscode-sge/` | VS Code extension source and its packaged `.vsix`. Version 0.11.0 is installed. |
 
 The project is a git repo. `scripts/` is ignored on purpose, so the scripts exist only on this computer.
 
@@ -48,7 +48,7 @@ import "fps_counter" from fps_counter
 | Change text | `set_text(...)` | Text objects only. Worked out again every frame. |
 | Movement | `move(speed, axis, time)` | Pixels per second. A time using `DELTA` means "this frame". |
 | Key check | `[is_pressed(key)]` | Checked every frame. |
-| Comparison | `[get_fps() < 30]` | `==`, `!=`, `<`, `>`, `<=`, `>=`. One per condition. Text only works with `==` and `!=`. |
+| Comparison | `[get_fps() < 30]` | `==`, `!=`, `<`, `>`, `<=`, `>=`. Text only works with `==` and `!=`. |
 | No object | `[2 == 2]print("Hey!")` | Only `print` works without an object. |
 | Branch block | `name:[[cond]command [cond]command]` | One line or several. Branches are independent, not if/else. |
 | Colliders | `create_collider(BOX or CIRCLE, width, height)` | Full sizes, all required. Different width and height make a `CIRCLE` an oval. |
@@ -73,8 +73,11 @@ import "fps_counter" from fps_counter
 11. **`bring` renamed to `import`** in the engine, grammar and extension (0.9.0). `bring` no longer works.
 12. **Moved from tkinter to the GPU** (`renderer.py`), to make room for lighting and physics. Expressions are now read once instead of every frame, and collisions only check nearby objects (`ColliderGrid`). The language didn't change.
 13. **Empty objects, comparisons in conditions, and `print` without an object** (extension 0.10.0).
+14. **All functions unified** in one list, `FUNCTIONS`, and conditions became ordinary expressions (extension 0.11.0).
 
 ## Decisions to keep in mind
+
+**All functions are the same kind of thing (the user's rule).** `move()`, `is_pressed()` and the rest differ only in whether they give a value, and a value can be used anywhere it fits. Add new ones to `FUNCTIONS` in `engine.py`; don't make special cases for conditions or commands.
 
 The user specified the syntax. These behaviors were chosen while building it and explained to the user, who hasn't objected, but they weren't explicitly requested:
 
@@ -106,7 +109,7 @@ The user set `THICK` to 20 (it was 12).
 
 Both are minor.
 
-1. **Confusing or wrong error messages** for `radius(x)`, an object with a negative radius, an empty command (`p:`), and `p:text(a,b)`.
+1. **Confusing or wrong error messages** for `radius(x)`, an object with a negative radius, and `p:text(a,b)`.
 2. **Extra `radius` arguments** are ignored.
 
 ### Worth a look

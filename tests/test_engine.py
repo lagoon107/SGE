@@ -120,7 +120,7 @@ class Commands(EngineTest):
         for command, message in {
             "player:[[is_pressed(W)]move(1,y,DELTA)": "missing ']' at the end of the branch block",
             "player:[[is_pressed(W)] [is_pressed(D)]red]": "branch [is_pressed(W)] has no command",
-            "player:[[nope(W)]red]": "unknown condition: nope",
+            "player:[[nope(W)]red]": "unknown function: nope",
             "player:create_collider(BOX, 1)": "create_collider needs (CIRCLE|BOX, width, height)",
             "player:create_collider(TRI,1,1)":
                 "unknown collider type: 'TRI' (use CIRCLE or BOX)",
@@ -131,7 +131,7 @@ class Commands(EngineTest):
             "player:[is_collided_with()]red": "is_collided_with needs a collider on this object; "
                                               "add one with create_collider",
             "player:blu": 'unknown color name "blu"',
-            "player:nope(1)": "unknown command: nope",
+            "player:nope(1)": "unknown function: nope",
             "middle:rect(5):red": "rect needs (width, height)",
             "middle:rect(0, 5):red": "a rect's width and height must be more than 0",
         }.items():
@@ -225,17 +225,25 @@ class Conditions(EngineTest):
     def test_errors(self):
         for line, message in {
             "[2 = 2]print(a)": "use == to compare, not =, in '2 = 2'",
-            "[1 < 2 < 3]print(a)": "a condition can only have one comparison: '1 < 2 < 3'",
-            '["a" < 2]print(a)': "expected a number, not text, in '\"a\"'",
-            "[1 == ]print(a)": "incomplete expression: ''",
-            "[1 / 0 == 1]print(a)": "division by zero in '1 / 0'",
-            "[2 == 2]": "[2 == 2] has no command",
+            "[1 < 2 < 3]print(a)": "only one comparison at a time in '1 < 2 < 3'",
+            '["a" < 2]print(a)': "expected a number, not text, in '\"a\" < 2'",
+            "[1 == ]print(a)": "incomplete expression: '1 == '",
+            "[1 / 0 == 1]print(a)": "division by zero in '1 / 0 == 1'",
+            "[2 == 2]": "there's no command to run",
+            "[5]print(a)": "a condition has to be true or false, like 1 < 2, not '5'",
+            "[is_pressed(W) < 2]print(a)":
+                "expected a number, not true or false, in 'is_pressed(W) < 2'",
+            "[move(1, x, 1)]print(a)":
+                "move doesn't give a value, so it can't be used in 'move(1, x, 1)'",
+            "[is_pressed(W]print(a)": "missing ')' in 'is_pressed(W'",
+            "print(1 + is_collided_with())":
+                "is_collided_with() needs an object, like name:is_collided_with()",
             "[2 == 2 print(a)": "missing ']' at the end of the condition",
-            "[2 == 2]red": "'red' needs an object: name:red",
-            "[2 == 2]move(1, x, 1)": "'move' needs an object: name:move(1, x, 1)",
-            "move(1, x, 1)": "'move' needs an object: name:move(1, x, 1)",
+            "[2 == 2]red": "red needs an object, like name:red",
+            "[2 == 2]move(1, x, 1)": "move() needs an object, like name:move()",
+            "move(1, x, 1)": "move() needs an object, like name:move()",
             "[is_collided_with()]print(a)":
-                "is_collided_with needs an object: name:[is_collided_with()]...",
+                "is_collided_with() needs an object, like name:is_collided_with()",
         }.items():
             with self.subTest(line):
                 self.assertLoadError(line, "a.gs:1: " + message)
@@ -247,7 +255,32 @@ class Conditions(EngineTest):
                 line = (name + ":" if name else "") + "[1 / (get_fps() - 4) > 0]" + action
                 self.assertEqual(self.load("obj p = (0,0):blue\n" + line), "")
                 engine.STATS["fps"] = 4
-                self.assertEqual(self.frames(3), "a.gs:2: division by zero in '1 / (get_fps() - 4)'")
+                self.assertEqual(self.frames(3), "a.gs:2: division by zero in '1 / (get_fps() - 4) > 0'")
+
+    def test_functions_work_anywhere_their_value_does(self):
+        self.assertEqual(self.printed("print(is_pressed(W))"), "false\n")
+        self.assertEqual(self.printed('print("W: " + is_pressed("W"))'), "W: false\n")
+        self.assertEqual(self.printed("print(2 == 2)\nprint((1 < 2) == (2 < 1))\n"
+                                      "print(is_pressed(W) == 0)"), "true\nfalse\nfalse\n")
+        self.assertEqual(self.printed("is_pressed(W)\nget_fps()"), "")  # allowed, but does nothing
+        self.assertEqual(self.load("[is_pressed(A) != is_pressed(D)]print(one)"), "")
+        for keys in ({"a", "d"}, {"a"}, {"a", "d"}, {"d"}, set()):
+            engine.PRESSED.clear()
+            engine.PRESSED.update(keys)
+            self.frames()
+        self.assertEqual(self.out.getvalue(), "one\none\n")
+
+    def test_collisions_as_a_value(self):
+        scene = ("obj a = (0,0)::\na:create_collider(BOX, 9, 9)\nobj b = (0,0)::\n"
+                 "b:create_collider(BOX, 9, 9)\nobj t = (0,-16):text(\"\"):\n")
+        self.assertEqual(self.load(scene + "t:create_collider(BOX, 9, 9)\n"
+                                           't:set_text("hit: " + is_collided_with(a))\n'
+                                           "a:[is_collided_with(b) == is_collided_with()]print(same)"),
+                         "")
+        self.frames()
+        self.assertEqual((self.obj("t").text, self.out.getvalue()), ("hit: true", "same\n"))
+        self.assertIn('no object named "ghost"', self.load(
+            scene + "a:[is_pressed(W)]print(is_collided_with(ghost))"))
 
 
 class Collisions(EngineTest):
@@ -414,7 +447,7 @@ class Imports(EngineTest):
     def test_error_names_the_imported_file(self):
         self.assertEqual(self.load({"lib": "obj a = (1,1):red\na:[\n[is_pressed(W)]blue\n]\n"
                                            "a:nope(1)", "main": "\nimport a from lib"}),
-                         "lib.gs:5: unknown command: nope")
+                         "lib.gs:5: unknown function: nope")
 
     def test_bad_imports(self):
         for line, message in {

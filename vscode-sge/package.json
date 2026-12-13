@@ -2,7 +2,7 @@
   "name": "sge-language",
   "displayName": "SGE Script",
   "description": "Syntax highlighting and autocompletion for SGE (.gs) game scripts.",
-  "version": "0.10.0",
+  "version": "0.11.0",
   "publisher": "sge",
   "engines": { "vscode": "^1.75.0" },
   "categories": ["Programming Languages"],

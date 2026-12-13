@@ -154,6 +154,7 @@ const blockItem = () => item("[[is_pressed(...)]... [is_pressed(...)]...]", K.Sn
   sort: "1",
 });
 
+/** Every function that gives a value, and constants. */
 const conditionItems = (hasObject = true) => [
   item("is_pressed", K.Function, {
     insert: "is_pressed(${1:W})",
@@ -334,7 +335,9 @@ async function provide(document, position) {
   if (call) {
     if (call.name === "is_pressed") return keyItems();
     if (call.name === "get_fps") return [];
-    if (["print", "set_text", "text"].includes(call.name)) return inQuotes ? [] : valueItems();
+    if (["print", "set_text", "text"].includes(call.name)) {
+      return inQuotes ? [] : conditionItems(!noObject && call.name !== "text");
+    }
     if (call.name === "is_collided_with") {
       return (await objectNames(document)).map(n =>
         item(n, K.Class, { insert: inQuotes ? n : `"${n}"`, detail: "object" }));
