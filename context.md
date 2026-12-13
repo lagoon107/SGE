@@ -1,0 +1,125 @@
+# SGE: project context
+
+Where the project stands as of 2026-12-13, for picking the work back up in a new session.
+
+SGE is a small game engine written in Python with tkinter (standard library only). It runs `.gs` scripts and draws them in an 800x800 window. Scripts use SGE's own language, which has a matching VS Code extension.
+
+## Files
+
+| Path | What it is |
+|---|---|
+| `engine.py` | The whole engine. Run it with `python engine.py`. |
+| `grammar.txt` | The language reference: grammar first, then the rules in plain English. |
+| `scripts/` | The game scripts. Every `.gs` file here runs, except files that another script brings from. |
+| `scripts/starter.gs` | A blue player moved with WASD, and a red box that prints when the player hits it. |
+| `scripts/fps_counter.gs` | An FPS counter in the top-left corner. |
+| `vscode-sge/` | VS Code extension source and its packaged `.vsix`. Version 0.8.0 is installed. |
+
+There is no git repo, so there is no history to go back to.
+
+## The language
+
+```
+obj "box" = MIDDLE:rect(40, 40):
+"box":red
+"box":create_collider(BOX, 40, 40)
+"box":[is_collided_with("player")]print("Player collision!")
+
+"player":[
+    [is_pressed(W)]move(-150, y, DELTA)
+    [is_pressed(D)]move(150, x, DELTA)
+]
+
+bring "fps_counter" from fps_counter
+```
+
+| Feature | Syntax | Worth knowing |
+|---|---|---|
+| Objects | `obj Name = location:modifiers:color` | The color is optional, but the colon before it isn't. Shapes are invisible until colored. |
+| Painting | `location:modifiers:color` | Draws on the background without making an object. |
+| Circle | `radius(r)` | `r` is a radius, so `radius(20)` is about 40 pixels wide. With an axis it makes a line. |
+| Rectangle | `rect(width, height)` | Full sizes, centered on the location. |
+| Line | `line(length, axis, thickness)` | Thickness is optional. |
+| Text | `text("...")` | The location is the top-left corner. Starts white, always in front of shapes, fixed font size. |
+| Change text | `set_text(...)` | Text objects only. Worked out again every frame. |
+| Movement | `move(speed, axis, time)` | Pixels per second. A time using `DELTA` means "this frame". |
+| Key check | `[is_pressed(key)]` | Checked every frame. |
+| Branch block | `name:[[cond]command [cond]command]` | One line or several. Branches are independent, not if/else. |
+| Colliders | `create_collider(BOX or CIRCLE, width, height)` | Full sizes, all required. Different width and height make a `CIRCLE` an oval. |
+| Collision check | `[is_collided_with()]` or `[is_collided_with("name")]` | Both objects need a collider. Detects only; objects still pass through each other. |
+| Debugging | `print(...)` | Goes to the terminal. With a condition, prints once each time it becomes true. |
+| Frame rate | `get_fps()` | Updates every half second. Works anywhere a number goes. |
+| Joining text | `"FPS: " + get_fps()` | Joins if either side is text, otherwise adds. |
+| Loading | `bring name from file` | No `.gs`. Runs every line about that object in the other file. |
+
+## What happened, in order
+
+1. **VS Code extension setup.** It had been linked into the extensions folder, which VS Code ignored. It is now packaged as a `.vsix` and installed properly.
+2. **Branch blocks**, first on one line, then across several.
+3. **Colliders, `is_collided_with()` and `print()`.** `MIDDLE` was also accepted as a spelling of `middle`.
+4. **`rect()`**, along with much faster drawing.
+5. **Separator changed from `\` to `:`** everywhere. `\` no longer works.
+6. **Removing the trailing colon from `obj` lines was started, then cancelled by the user and undone.** `obj "player" = (0,0):radius(20):` is still the correct form.
+7. **Text, `set_text()`, `get_fps()` and joining with `+`.**
+8. **`bring`.**
+9. **Refactor of `engine.py`** with the code-simplifier agent, with no intended behavior change. `main()` is now tiny, and the file is split into labeled sections.
+10. **Major bug fixes** in `engine.py` and `grammar.txt` (see Bugs). The extension didn't need changes.
+
+## Decisions to keep in mind
+
+The user specified the syntax. These behaviors were chosen while building it and explained to the user, who hasn't objected, but they weren't explicitly requested:
+
+- A conditional `print` fires once per change instead of about 60 times a second.
+- A file that something is brought from stops running by itself. Otherwise `bring` would do almost nothing, since every script runs automatically.
+- Text starts white and stays in front of shapes. `fps_counter.gs` sets no color, and the player starts on top of it.
+
+The user set `THICK` to 20 (it was 12).
+
+## Bugs
+
+### Fixed
+
+- The extension wasn't really installed (see step 1).
+- Painting an 800x800 rectangle took 60 seconds because pixels were drawn one at a time. `fill()` now draws whole rectangles, which takes about half a second. Keep it that way.
+
+- **Mid-game freeze.** An error in a command during a frame is now printed once with its line number. That command is skipped for the frame and everything else keeps running (`SceneObject.attempt`).
+- **Redefining an object** keeps its collider and commands, and its color unless the new line gives one (`take_over`). Switching between text and a shape resets the color. Turning text into a shape also removes its `set_text` commands, with a message.
+- **Combining shapes** draws all of them: `radius(3), line(9, x)`.
+- **`"middle"` in quotes** works as a location.
+- **An `obj` line with a bad color** no longer creates or replaces anything.
+- **Scripts are read as UTF-8**, with or without a BOM. Invalid bytes become a replacement character.
+
+### Open
+
+Both are minor.
+
+1. **Confusing or wrong error messages** for `radius(x)`, an object with a negative radius, an empty command (`p:`), and `p:text(a,b)`.
+2. **Extra `radius` arguments** are ignored.
+
+### Worth a look
+
+- The frame rate measured 43 to 54 FPS, not the intended 60. The engine waits a fixed 16 ms on top of each frame's own work. Movement speed isn't affected.
+- In `starter.gs`, the player is about 40 pixels wide but its collider is `CIRCLE, 20, 20`, half that size. Collisions register only once the shapes visibly overlap. This may be intentional.
+
+## Testing
+
+- After the bug fixes, all 53 earlier engine checks still passed, along with new checks for each fix, and the real game ran with both scripts. The new checks (`bugs.py`) and the engine from before the fixes (`backup/engine.py`) are in `C:\Users\garro\AppData\Local\Temp\claude\s\974399670776\scratchpad`, which may also be cleared.
+- All 53 engine checks passed after the refactor, with the same output as before it. A comparison of the old and new engines on 273 scripts found no differences, and the real game ran with both scripts.
+- Not tested: physical key presses (tests simulate them), and the extension's highlighting and suggestions inside VS Code itself. The suggestions were tested with a stand-in for the editor.
+- The tests and the pre-refactor engine are not part of the project. They are in a temporary folder that may be cleared: `C:\Users\garro\AppData\Local\Temp\claude\s\074722268304\scratchpad` (`test.py`, `compare_engines.py`, `engine-before-refactor.py`).
+
+## Working on it
+
+- **Changing the language** means updating `engine.py`, `grammar.txt`, and the extension (`extension.js` for suggestions, `syntaxes/sge.tmLanguage.json` for highlighting).
+- **Changing the extension** means raising the version in `package.json`, repackaging and reinstalling, then running **Developer: Reload Window**. VS Code uses its own copy, so editing `vscode-sge/` alone does nothing.
+- Node isn't available on the command line here, so `vsce` won't run. The `.vsix` is a zip file and has been built with a Python script (`pack.py` in the temporary folder above). The version in its `extension.vsixmanifest` must match `package.json`.
+- `engine.py` uses Windows (CRLF) line endings.
+
+## Possible next steps
+
+Discussed but not asked for:
+
+- Get the frame rate closer to 60.
+- Make colliders block movement.
+- Add a font size option for text.
+- Move the tests into the project and start a git repo.

@@ -1,0 +1,62 @@
+program : (stmt ("\n" stmt)*)?
+stmt : paint | objdef | objcmd | bring
+bring : "bring" name "from" file        (file: a script's name without .gs)
+paint : location (":" (modifier (',' modifier)*) ":")? color
+objdef : "obj" name "=" location (":" (modifier (',' modifier)*))? ":" color?
+objcmd : name ":" (action | branch | "[" branch+ "]")
+branch : "[" condition "]" action
+action : color | command
+command : "move(" speed "," axis "," time ")"
+        | "create_collider(" ("CIRCLE" | "BOX") "," width "," height ")"
+        | "print(" message ")"
+        | "set_text(" message ")"
+message : value ("+" value)*        (value: "text", a number, a CONSTANT or get_fps())
+condition : "is_pressed(" key ")" | "is_collided_with(" name? ")"
+name : text | '"' text '"'
+
+
+'//' starts a comment: everything from it to the end of the line is ignored.
+It can be a whole line or follow a statement. A '//' inside quotes is not a comment.
+'color' is a standard list of most colors ('red', 'green', 'blue', etc.)
+'bring' loads an object from another script: bring "fps_counter" from fps_counter
+It runs every line about that object in the other file: its definition and all its commands.
+A file that another one brings from doesn't run by itself; only the objects brought from it do.
+Every other file still runs. Bringing the same object more than once only runs it once.
+Quotes are optional everywhere: F and "F", player and "player" mean the same thing.
+Quotes are only needed when a name has spaces ("Big Guy").
+Object names and key names are case-insensitive.
+'rect(width, height)' is a filled rectangle centered on the location; sizes are full sizes in pixels.
+Several shapes with commas between them combine into one: radius(20), line(50, x). Both start from the location.
+Defining an object again replaces its shape and location, but keeps its collider and commands.
+It also keeps its color unless the new line gives one. (Turning text into a shape, or the other way, resets the color.)
+An object is invisible until it is given a color, except text, which starts out white. Modifiers aren't allowed on object commands.
+'move' slides the object: speed in pixels per second (negative goes the other way),
+axis is x or y, time in seconds.
+A command with a [condition] is checked every frame and only runs while the condition is true.
+Several branches can share one block: "player":[[is_pressed(W)]move(-150, y, DELTA) [is_pressed(D)]move(150, x, DELTA)]
+Every branch in a block is checked on its own, so more than one can run in the same frame.
+Every branch in a block needs a [condition]. A block can span several lines, one branch per line:
+"player":[
+    [is_pressed(W)]move(-150, y, DELTA)
+    [is_pressed(D)]move(150, x, DELTA)
+]
+Lines inside a block start with '[' or ']'. Blank lines and comments are fine too.
+'create_collider' gives an object a collider centered on it, which moves with it. Width and height
+are full sizes in pixels. A CIRCLE with different width and height is an oval.
+'is_collided_with' is true while the object's collider overlaps another one: any other with (),
+or only the named object with ("box"). Both objects need a collider. It doesn't stop movement.
+'print' writes a message to the terminal. With a [condition] it prints once each time the
+condition becomes true, not every frame. Use quotes if the message has commas or brackets.
+'text("FPS: 0")' is a modifier that makes text, with its top-left corner at the location. It can't
+be combined with other modifiers. Text objects are always in front of shapes.
+'set_text' changes the text of an object made with text(). It's worked out again every frame.
+'+' joins text: "FPS: " + get_fps(). If either side is text the result is text, otherwise it adds.
+'get_fps()' is the frames per second, updated every half second. It's 0 until first measured.
+It can be used anywhere a number goes.
+If a command fails while the game is running (like dividing by zero), the error is printed once with its
+line number. That command is skipped for the frame, and everything else keeps running.
+Scripts are saved as UTF-8, so any language works in text.
+"middle" can also be written MIDDLE.
+DELTA is the seconds since the last frame. It's 0 in anything that runs once at load.
+A move's speed and time are recalculated every frame. A time that uses DELTA means
+"move for this long this frame"; any other time is a total that counts down.
