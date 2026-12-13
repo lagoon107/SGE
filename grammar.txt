@@ -57,6 +57,6 @@ If a command fails while the game is running (like dividing by zero), the error 
 line number. That command is skipped for the frame, and everything else keeps running.
 Scripts are saved as UTF-8, so any language works in text.
 "middle" can also be written MIDDLE.
-DELTA is the seconds since the last frame. It's 0 in anything that runs once at load.
+DELTA is the seconds since the last frame. It's 0 in anything that runs once at load, and never more than 0.1.
 A move's speed and time are recalculated every frame. A time that uses DELTA means
 "move for this long this frame"; any other time is a total that counts down.

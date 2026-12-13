@@ -1,0 +1,2 @@
+pygame-ce>=2.5.8
+moderngl>=5.13.0

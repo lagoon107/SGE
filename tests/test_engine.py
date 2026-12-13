@@ -1,0 +1,484 @@
+"""Checks for the engine. Run them from the project folder with: python -m unittest discover tests
+
+Each test writes its own scripts to a temporary folder and runs them in a hidden window.
+"""
+import contextlib
+import io
+import random
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parent.parent))
+import engine
+import renderer as drawing
+
+W = engine.SIZE
+PLAYER = 'obj "Player" = middle:radius(5):red\n'
+TEXT = 'obj t = (5,6):text("a: (b), c"):red\n'
+
+
+class EngineTest(unittest.TestCase):
+    def setUp(self):
+        self.renderer = None
+
+    def tearDown(self):
+        if self.renderer:
+            self.renderer.close()
+
+    def load(self, scripts):
+        """Run some scripts: {file name: text}, or just the text of one. Returns the errors."""
+        self.tearDown()
+        engine.OBJECTS.clear()
+        engine.PRESSED.clear()
+        engine.GRID.clear()
+        engine.CONSTANTS["DELTA"] = 0.0
+        engine.STATS["fps"] = 0
+        if isinstance(scripts, (str, bytes)):
+            scripts = {"a": scripts}
+        self.renderer = engine.Renderer(engine.SIZE, "SGE", engine.BACKGROUND, visible=False)
+        self.out, errors = io.StringIO(), io.StringIO()
+        with tempfile.TemporaryDirectory() as folder:
+            for name, text in scripts.items():
+                data = text if isinstance(text, bytes) else text.encode("utf-8")
+                (Path(folder) / f"{name}.gs").write_bytes(data)
+            real, engine.SCRIPTS = engine.SCRIPTS, Path(folder)
+            try:
+                with contextlib.redirect_stderr(errors), contextlib.redirect_stdout(self.out):
+                    engine.ScriptRunner(self.renderer).run_all()
+            finally:
+                engine.SCRIPTS = real
+        return errors.getvalue().strip()
+
+    def frames(self, count=1, dt=0.0):
+        """Update every object. Returns the errors; what was printed is added to self.out."""
+        errors = io.StringIO()
+        engine.CONSTANTS["DELTA"] = dt
+        with contextlib.redirect_stderr(errors), contextlib.redirect_stdout(self.out):
+            for _ in range(count):
+                for obj in engine.OBJECTS.values():
+                    obj.update(dt)
+        return errors.getvalue().strip()
+
+    def obj(self, name):
+        return engine.OBJECTS[name]
+
+    def pixel(self, x, y):
+        self.renderer.draw()
+        data, start = self.renderer.pixels(), (y * W + x) * 3
+        return tuple(data[start:start + 3])
+
+    def assertLoadError(self, text, expected):
+        self.assertEqual(self.load(text), expected)
+
+
+class Commands(EngineTest):
+    def play(self, script, keys):
+        """How far the player moved in 0.1 seconds with some keys held, and its color."""
+        self.assertEqual(self.load(PLAYER + script), "")
+        player = self.obj("player")
+        x, y = player.x, player.y
+        engine.PRESSED.update(keys)
+        self.frames(dt=0.1)
+        return round(player.x - x), round(player.y - y), player.color
+
+    def test_branches(self):
+        both_up = ('"player":[[is_pressed(W)]move(-150, y, DELTA) '
+                   '[is_pressed(D)]move(-150, y, DELTA)]')
+        self.assertEqual(self.play(both_up, []), (0, 0, "red"))
+        self.assertEqual(self.play(both_up, ["w"]), (0, -15, "red"))
+        self.assertEqual(self.play(both_up, ["w", "d"]), (0, -30, "red"))
+        up_right = ('"player":[[is_pressed(W)]move(-150, y, DELTA) '
+                    '[is_pressed(D)]move(150, x, DELTA)] // c')
+        self.assertEqual(self.play(up_right, ["w", "d"]), (15, -15, "red"))
+        self.assertEqual(self.play(up_right, ["d"]), (15, 0, "red"))
+        mixed = "player:[ [is_pressed(W)]blue [is_pressed(D)]move(150, x, DELTA) ]"
+        self.assertEqual(self.play(mixed, ["w", "d"]), (15, 0, "blue"))
+
+    def test_single_commands(self):
+        self.assertEqual(self.play("player:[is_pressed(W)]move(-150, y, DELTA)", ["w"]),
+                         (0, -15, "red"))
+        self.assertEqual(self.play("player:blue", []), (0, 0, "blue"))
+
+    def test_blocks_over_several_lines(self):
+        block = ('"player":[ // c\n    [is_pressed(W)]move(-150, y, DELTA) // up\n\n    // note\n'
+                 "    [is_pressed(D)]move(150, x, DELTA)\n]\n")
+        self.assertEqual(self.play(block, ["w", "d"]), (15, -15, "red"))
+        self.assertEqual(self.play(block + "player:blue", ["w"]), (0, -15, "blue"))
+        self.assertEqual(self.play("player:[[is_pressed(W)]move(-150, y, DELTA)\n"
+                                   "[is_pressed(D)]blue]", ["w", "d"]), (0, -15, "blue"))
+
+    def test_unfinished_block_is_one_error(self):
+        self.assertLoadError(PLAYER + "player:[\n[is_pressed(W)]red\nplayer:blue",
+                             "a.gs:2: missing ']' at the end of the branch block")
+        self.assertEqual(self.obj("player").color, "blue")
+
+    def test_bad_commands(self):
+        for command, message in {
+            "player:[[is_pressed(W)]move(1,y,DELTA)": "missing ']' at the end of the branch block",
+            "player:[[is_pressed(W)] [is_pressed(D)]red]": "branch [is_pressed(W)] has no command",
+            "player:[[nope(W)]red]": "unknown condition: nope",
+            "player:create_collider(BOX, 1)": "create_collider needs (CIRCLE|BOX, width, height)",
+            "player:create_collider(TRI,1,1)":
+                "unknown collider type: 'TRI' (use CIRCLE or BOX)",
+            "player:create_collider(BOX,0,1)":
+                "a collider's width and height must be more than 0",
+            "player:print(a, b)": "print needs one message; put quotes around it if it has commas",
+            "player:[is_collided_with(a,b)]red": "is_collided_with needs () or (object name)",
+            "player:[is_collided_with()]red": "is_collided_with needs a collider on this object; "
+                                              "add one with create_collider",
+            "player:blu": 'unknown color name "blu"',
+            "player:nope(1)": "unknown command: nope",
+            "middle:rect(5):red": "rect needs (width, height)",
+            "middle:rect(0, 5):red": "a rect's width and height must be more than 0",
+        }.items():
+            with self.subTest(command):
+                self.assertLoadError(PLAYER + command, "a.gs:2: " + message)
+
+    def test_fixed_time_runs_out(self):
+        self.assertEqual(self.load(PLAYER + "player:move(100, x, 0.25)"), "")
+        x = self.obj("player").x
+        self.frames(10, dt=0.1)
+        self.assertAlmostEqual(self.obj("player").x - x, 25)
+
+
+class Expressions(EngineTest):
+    def test_values(self):
+        engine.STATS["fps"] = 61
+        for text, value in {
+            "1 + 2 * 3": 7, "(1 + 2) * 3": 9, "10 - 4 - 3": 3, "12 / 3 / 2": 2, "-(2 + 3)": -5,
+            "--2": 2, "THICK * 2": 40, "get_fps() + 1": 62, '"a" + 1 + 2': "a12",
+            '1 + 2 + "a"': "3a", '"x" + 5 / 2': "x2.5", '"x" + (1 + 2) + -4': "x3-4",
+        }.items():
+            with self.subTest(text):
+                self.assertEqual(engine.compute(text), value)
+
+    def test_errors(self):
+        for text, message in {
+            "1 +": "incomplete expression: '1 +'", "(1": "missing ')' in '(1'",
+            "1 2": "unexpected '2' in '1 2'", "NOPE": "unknown constant: NOPE",
+            "get_fsp()": "unknown function: get_fsp",
+            "get_fps(1)": "get_fps doesn't take any arguments",
+            "1 / 0": "division by zero in '1 / 0'",
+            '"a" * 2': "expected a number, not text, in '\"a\" * 2'",
+            '"a" - 1': "expected a number, not text, in '\"a\" - 1'",
+        }.items():
+            with self.subTest(text), self.assertRaises(ValueError) as caught:
+                engine.compute(text)
+            self.assertEqual(str(caught.exception), message)
+
+    def test_constants_stay_current(self):
+        engine.CONSTANTS["DELTA"] = 0.5
+        self.assertEqual(engine.compute("DELTA * 2"), 1)
+        engine.CONSTANTS["DELTA"] = 2
+        self.assertEqual(engine.compute("DELTA * 2"), 4)
+
+
+class Collisions(EngineTest):
+    SCENE = ('obj "player" = (0,400):radius(20):red\nplayer:create_collider(BOX, 40, 40)\n'
+             'obj "box" = MIDDLE:radius(20):\n"box":red\n\n"box":create_collider(BOX, 200, 200)\n')
+    MESSAGE = "Hey, [you] (a) : // b"
+
+    def slide(self, script, steps):
+        """Move the player by each step, one per frame. Returns what was printed."""
+        self.assertEqual(self.load(self.SCENE + script), "")
+        self.colors = []
+        for step in steps:
+            self.obj("player").x += step
+            self.frames()
+            self.colors.append(self.obj("player").color)
+        return self.out.getvalue()
+
+    def test_print_once_per_collision(self):
+        # The box starts at x=300 and the player reaches 20 to the right.
+        hit = f'"player":[is_collided_with(%s)]print("{self.MESSAGE}")\n'
+        line = self.MESSAGE + "\n"
+        self.assertEqual(self.slide(hit % "", [279, 0, 1, 1, 0, 0]), line)
+        self.assertEqual(self.slide(hit % "", [280]), "")  # only touching
+        self.assertEqual(self.slide(hit % "", [281, -100, 100]), line * 2)
+        self.assertEqual(self.slide(hit % '"BOX"', [300]), line)
+        far = "obj far = (0,0):radius(2):red\nfar:create_collider(CIRCLE, 4, 4)\n"
+        self.assertEqual(self.slide(far + hit % "far", [300]), "")
+
+    def test_several_branches(self):
+        block = 'player:[\n[is_collided_with()]blue\n[is_collided_with("box")]print("a]b")\n]'
+        self.assertEqual(self.slide(block, [0, 300]), "a]b\n")
+        self.assertEqual(self.colors, ["red", "blue"])
+
+    def test_print_without_condition_runs_once(self):
+        self.assertEqual(self.slide('player:print("load")', [0, 0]), "load\n")
+
+    def test_shapes(self):
+        class Thing:
+            def __init__(self, collider, x, y):
+                self.collider, self.center = collider, lambda: (x, y)
+
+        def hit(a, b, x, y):
+            return engine.collides(Thing(a, 0, 0), Thing(b, x, y))
+
+        circle, box = engine.Collider("CIRCLE", 100, 100), engine.Collider("BOX", 100, 100)
+        oval = engine.Collider("CIRCLE", 200, 50)
+        for a, b, x, y, expected in [
+            (circle, circle, 99, 0, True), (circle, circle, 100, 0, False),
+            (circle, circle, 70, 70, True), (circle, circle, 71, 71, False),
+            (box, circle, 85, 85, True), (box, circle, 86, 86, False),
+            (box, box, 99, 99, True), (box, box, 100, 0, False),
+            (oval, box, 149, 0, True), (oval, box, 0, 74, True),
+            (oval, box, 0, 76, False), (oval, box, 140, 70, False),
+        ]:
+            with self.subTest(a=a.kind, b=b.kind, x=x, y=y):
+                self.assertEqual(hit(a, b, x, y), expected)
+
+    def test_grid_matches_checking_everything(self):
+        rng = random.Random(1)
+        lines = []
+        for i in range(60):
+            size = rng.choice([8, 30, 90, 900])
+            lines += [f"obj o{i} = ({rng.randrange(-200, 1000)},{rng.randrange(-200, 1000)}):red",
+                      f"o{i}:create_collider({rng.choice(['BOX', 'CIRCLE'])}, {size}, "
+                      f"{rng.choice([8, 30, 90])})",
+                      f"o{i}:move({rng.randrange(-900, 900)}, {rng.choice('xy')}, FOREVER)"]
+        self.assertEqual(self.load("\n".join(lines)), "")
+        hits = 0
+        for _ in range(40):
+            self.frames(dt=0.05)
+            for obj in engine.OBJECTS.values():
+                expected = any(engine.collides(obj, o) for o in engine.OBJECTS.values())
+                self.assertEqual(engine.is_collided_with(obj, ""), expected)
+                hits += expected
+        self.assertGreater(hits, 100)
+
+
+class Text(EngineTest):
+    def final(self, script, keys=()):
+        """The text object's text, color and x after one 0.1 second frame."""
+        self.assertEqual(self.load(TEXT + script), "")
+        engine.PRESSED.update(keys)
+        self.frames(dt=0.1)
+        t = self.obj("t")
+        return t.text, t.color, t.x
+
+    def test_set_text(self):
+        for script, text in {
+            "": "a: (b), c", 't:set_text("a" + "b")': "ab",
+            't:set_text(1 + 2 * 3 + ": " + 5 / 2 + THICK)': "7: 2.520",
+            't:set_text("1+1, [x] // :")': "1+1, [x] // :",
+            "t:set_text(Hello there)": "Hello there",
+            't:[is_pressed(W)]set_text("hi")': "a: (b), c",
+        }.items():
+            with self.subTest(script):
+                self.assertEqual(self.final(script), (text, "red", 5))
+        self.assertEqual(self.final('t:[is_pressed(W)]set_text("hi")\n'
+                                    "t:[is_pressed(W)]move(100,x,1)\nt:blue", ["w"]),
+                         ("hi", "blue", 15))
+
+    def test_fps(self):
+        self.assertEqual(self.load('obj f = (0,0):text("FPS: 0"):\nf:set_text("FPS: " + get_fps())'
+                                   '\nobj g = (0,9):text(""):'), "")
+        engine.STATS["fps"] = 58
+        self.frames()
+        f = self.obj("f")
+        self.assertEqual((f.text, f.color), ("FPS: 58", "white"))
+        self.assertTrue(f.size[0] > 40 and f.size[1] > 15)
+        self.assertEqual(self.obj("g").size[0], 0)
+
+    def test_text_is_in_front(self):
+        self.assertEqual(self.load('obj t = (100,100):text("####"):\n'
+                                   "obj s = (120,115):rect(80,80):red\n"
+                                   '(100,200):text("####"):green\n(120,215):rect(80,80):blue\n'
+                                   "obj u = (120,315):rect(80,80):red\n"
+                                   '(100,300):text("####"):green'), "")
+        self.renderer.draw()
+        data = self.renderer.pixels()
+
+        def colors(top):  # every color in an area inside one of the squares
+            return {tuple(data[(y * W + x) * 3:(y * W + x) * 3 + 3])
+                    for y in range(top + 5, top + 30) for x in range(100, 140)}
+        self.assertIn((255, 255, 255), colors(100))  # object text over a shape
+        self.assertIn((0, 128, 0), colors(200))  # painted text over a painted shape
+        self.assertEqual(colors(300), {(255, 0, 0)})  # painted text behind an object
+
+    def test_bad_text(self):
+        for line in ['t:set_text("a" - 1)', 't:set_text("a" "b")', "t:set_text(get_fsp())",
+                     't:set_text("a", "b")', 't:set_text("a" +)', 't:move("a" + 1, x, 1)',
+                     '(0,0):text("a"), radius(2):red', 't:set_text("abc)',
+                     "player:set_text(a)"]:
+            with self.subTest(line):
+                self.assertTrue(self.load(TEXT + PLAYER + line).startswith("a.gs:3: "))
+
+    def test_other_languages(self):
+        self.assertEqual(self.load('\ufeffobj t = (0,0):text("h\u00e9llo \u65e5\u672c"):'), "")
+        self.assertEqual(self.obj("t").text, "h\u00e9llo \u65e5\u672c")
+        self.assertGreater(self.obj("t").size[0], 60)
+        self.load('obj t = (0,0):text("h\u00e9"):'.encode("cp1252"))  # not UTF-8
+        self.assertIn("t", engine.OBJECTS)
+
+
+class Imports(EngineTest):
+    LIB = ('obj a = (1,1):radius(1):\na:red\na:print("a")\n'
+           'obj b = (1,1):radius(1):red\nb:print("b")\n')
+
+    def check(self, main, names, printed, **scripts):
+        self.assertEqual(self.load({"lib": self.LIB, "main": main, **scripts}), "")
+        self.assertEqual((sorted(engine.OBJECTS), self.out.getvalue()), (names, printed))
+
+    def test_imports(self):
+        self.check('import "A" from Lib\na:print("main")', ["a"], "a\nmain\n")
+        self.check('import a from lib // c\nimport b from "lib"\nimport a from lib',
+                   ["a", "b"], "a\nb\n")
+        self.check("// import a from lib", ["a", "b"], "a\nb\n")
+        self.check("import a from lib", ["a", "z"], "a\n", zz="obj z = MIDDLE:red")
+        self.check("import a from mid", ["a"], "a\n", mid="import a from lib")
+
+    def test_importing_each_other(self):
+        self.assertEqual(self.load({"p": "import y from q\nobj x = MIDDLE:red",
+                                    "q": "import x from p\nobj y = MIDDLE:red"}), "")
+        self.assertEqual(sorted(engine.OBJECTS), ["x", "y"])
+
+    def test_error_names_the_imported_file(self):
+        self.assertEqual(self.load({"lib": "obj a = (1,1):red\na:[\n[is_pressed(W)]blue\n]\n"
+                                           "a:nope(1)", "main": "\nimport a from lib"}),
+                         "lib.gs:5: unknown command: nope")
+
+    def test_bad_imports(self):
+        for line, message in {
+            "import c from lib": 'lib.gs has no object named "c"',
+            "import a from nah": 'no script named "nah"',
+            "import a from lib.gs": 'no script named "lib.gs" (leave off the .gs)',
+            "import a": "import needs: import name from file",
+            "import a from main": "a file can't import from itself",
+        }.items():
+            with self.subTest(line):
+                self.assertEqual(self.load({"lib": "obj a = MIDDLE:red", "main": line}),
+                                 "main.gs:1: " + message)
+
+
+class Objects(EngineTest):
+    def test_error_during_a_frame_is_shown_once(self):
+        self.assertEqual(self.load("obj p = (0,0):red\np:move(1/(get_fps()-4), x, FOREVER)\n"
+                                   "obj q = (0,0):red\nq:move(100, x, DELTA)"), "")
+        engine.STATS["fps"] = 4
+        self.assertEqual(self.frames(5, dt=0.1), "a.gs:2: division by zero in '1/(get_fps()-4)'")
+        self.assertAlmostEqual(self.obj("q").x, 50)
+
+    def test_numbers_too_big(self):
+        big = "9" * 200
+        self.assertIn("too big", self.load(f"obj p = (0,0):red\np:move({big}*{big}, x, 1)"))
+        self.assertEqual(self.load(f"obj p = (0,0):red\np:move({big}, x, 9)"), "")
+        self.frames(3, dt=1)
+        self.renderer.draw()
+
+    def test_redefining_keeps_commands(self):
+        self.assertEqual(self.load(
+            "obj b = (0,0):rect(9,9):blue\nb:create_collider(BOX,9,9)\n"
+            "obj p = (300,300):radius(5):\np:red\np:create_collider(BOX,9,9)\n"
+            'p:move(100,x,DELTA)\np:[is_collided_with()]print("hit")\nobj p = (0,0):radius(8):'), "")
+        self.frames(2, dt=0.01)
+        self.assertEqual((self.out.getvalue(), self.obj("p").color), ("hit\n", "red"))
+        self.assertEqual(len(self.renderer.shapes), 2)
+        self.assertEqual(len(engine.GRID.places), 2)
+
+    def test_text_turned_into_shape(self):
+        self.assertIn("removed", self.load('obj p = (0,0):text("a"):\np:set_text("b")\n'
+                                           "obj p = (0,0):radius(5):red"))
+        self.assertEqual((self.obj("p").color, self.renderer.texts), ("red", []))
+
+    def test_bad_color_creates_nothing(self):
+        self.load("obj k = (0,0):red\nobj p = (0,0):blu\nobj k = (0,0):radius(9):blu")
+        self.assertEqual((list(engine.OBJECTS), self.obj("k").size), (["k"], (0, 0)))
+
+
+class Drawing(EngineTest):
+    def test_shapes(self):
+        """Every pixel of some overlapping shapes, against the engine's own list of cells."""
+        shapes = [("(60,60)", "radius(20)", (255, 0, 0)), ("(70,70)", "rect(7, 12)", (0, 0, 255)),
+                  ("(0,0)", "radius(9)", (0, 128, 0)), ("(200,90)", "radius(3), line(9, x)",
+                                                        (135, 206, 235)),
+                  ("(795,400)", "line(50, y, THICK)", (18, 171, 52)),
+                  ("(400,400)", "radius(300, x)", (255, 255, 255))]
+        names = ["red", "blue", "green", "sky blue", "#12ab34", "#fff"]
+        for prefix in ("obj s{} = ", ""):  # as objects, then painted
+            script, expected = [], {}
+            for i, ((loc, mods, rgb), name) in enumerate(zip(shapes, names)):
+                script.append(prefix.format(i) + f"{loc}:{mods}:{name}")
+                parsed = [engine.parse_modifier(m) for m in engine.split_modifiers(mods)]
+                for cell in engine.cells(engine.parse_location(loc), parsed):
+                    expected[cell] = rgb
+            self.assertEqual(self.load("\n".join(script)), "")
+            self.renderer.draw()
+            wanted = bytearray(W * W * 3)
+            for (x, y), rgb in expected.items():
+                wanted[(y * W + x) * 3:(y * W + x) * 3 + 3] = bytes(rgb)
+            self.assertTrue(self.renderer.pixels() == bytes(wanted))
+
+    def test_invisible_until_colored(self):
+        self.load("obj s = middle:radius(9):\ns:[is_pressed(W)]red")
+        self.assertEqual(self.pixel(400, 400), (0, 0, 0))
+        engine.PRESSED.add("w")
+        self.frames()
+        self.assertEqual(self.pixel(400, 400), (255, 0, 0))
+
+    def test_moves_on_screen(self):
+        self.load("obj s = (-30,50):radius(9):red\ns:move(100, x, DELTA)")
+        self.assertEqual(self.pixel(0, 50), (0, 0, 0))
+        self.frames(dt=0.5)
+        self.assertEqual((self.pixel(20, 50), self.pixel(30, 50)), ((255, 0, 0), (0, 0, 0)))
+
+    def test_full_texture(self):
+        """More and bigger masks than fit in the shared texture."""
+        self.assertEqual(self.load("\n".join(
+            [f"obj a{r} = (400,400):radius({r}):red" for r in range(100, 180)]
+            + ["obj z = (400,400):radius(390):blue"])), "")
+        self.assertEqual((self.pixel(400, 400), self.pixel(0, 0)), ((0, 0, 255), (0, 0, 0)))
+
+
+class Window(EngineTest):
+    def test_position(self):
+        self.assertEqual(drawing.window_position(800, (1920, 1080)), (560, 140))
+        self.assertEqual(drawing.window_position(800, (1366, 768)), (283, drawing.TITLE_BAR))
+        self.assertEqual(drawing.window_position(800, (640, 480)), (0, drawing.TITLE_BAR))
+
+    def test_no_drawing_errors(self):
+        self.load(TEXT + PLAYER + "middle:rect(9, 9):blue")
+        self.renderer.draw()
+        self.assertEqual(self.renderer.gl.error, "GL_NO_ERROR")
+
+
+class Keys(unittest.TestCase):
+    def test_names(self):
+        pg = drawing.pygame
+        for (key, typed, num_lock), names in {
+            (pg.K_w, "w", True): {"w"}, (pg.K_w, "W", True): {"w"}, (pg.K_w, "\x17", True): {"w"},
+            (pg.K_1, "1", True): {"1"}, (pg.K_1, "!", True): {"1", "exclam"},
+            (pg.K_SPACE, " ", True): {"space"}, (pg.K_RETURN, "\r", True): {"return"},
+            (pg.K_UP, "", True): {"up"}, (pg.K_LSHIFT, "", True): {"shift_l"},
+            (pg.K_COMMA, ",", True): {"comma"}, (pg.K_F5, "", True): {"f5"},
+            (pg.K_KP7, "7", True): {"7"}, (pg.K_KP7, "", False): {"home"},
+            (0xE9, "\u00e9", True): {"eacute"}, (0x40000000 + 5000, "", True): set(),
+        }.items():
+            with self.subTest(key=key, typed=typed):
+                self.assertEqual(drawing.key_names(key, typed, num_lock), names)
+
+    def test_events(self):
+        pg = drawing.pygame
+        window = engine.Renderer(engine.SIZE, "SGE", "black", visible=False)
+        self.addCleanup(window.close)
+        pressed = set()
+
+        def send(kind, **values):
+            pg.event.clear()
+            pg.event.post(pg.event.Event(kind, **values))
+            return window.read_events(pressed)
+        send(pg.KEYDOWN, key=pg.K_w, unicode="w", mod=0)
+        send(pg.KEYDOWN, key=pg.K_1, unicode="1", mod=0)
+        self.assertEqual(pressed, {"w", "1"})
+        send(pg.KEYUP, key=pg.K_w, mod=0)
+        self.assertEqual(pressed, {"1"})
+        send(pg.WINDOWFOCUSLOST)
+        self.assertEqual(pressed, set())
+        self.assertFalse(send(pg.QUIT))
+
+
+if __name__ == "__main__":
+    unittest.main()

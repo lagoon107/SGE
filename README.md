@@ -4,13 +4,16 @@ A really simple game engine, written in Python. You write games in SGE's own sma
 
 ## Running it
 
-You need Python 3.8 or newer with tkinter, which most Python installs include. There's nothing else to install.
+You need Python 3.11 or newer, and a graphics card that supports OpenGL 3.3 (nearly all do).
 
 ```
+pip install -r requirements.txt
 python engine.py
 ```
 
 This runs every `.gs` file in a folder named `scripts/`, next to `engine.py`. The folder isn't included, so create it and add your own scripts. The example below is a good first one.
+
+Games run at 60 FPS. To see how fast one could go without that limit, run `python engine.py --uncapped`.
 
 ## Example
 

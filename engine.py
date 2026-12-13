@@ -4,17 +4,21 @@ Runs every .gs file in scripts/ and draws the result on an 800x800 grid.
 A file that another one imports objects from doesn't run by itself; only what's imported runs.
 Coordinates: (0,0) is the top-left, x goes right, y goes down. 'middle' is (400,400).
 
+Run it with --uncapped to remove the frame rate limit and see how fast it can go.
+
 The code is in this order: settings and state, splitting text, expressions, parsing
-statements, drawing, colliders and conditions, objects, commands, running scripts,
-the main loop.
+statements, shapes, colliders and conditions, objects, commands, running scripts,
+the main loop. The window, keyboard and drawing are in renderer.py.
 """
+import functools
 import math
 import re
 import sys
 import time
-import tkinter as tk
 from dataclasses import dataclass
 from pathlib import Path
+
+from renderer import Renderer, parse_color
 
 SIZE = 800
 
@@ -29,9 +33,9 @@ CONSTANTS = {
 }
 BACKGROUND = "black"
 DEFAULT_THICKNESS = CONSTANTS["MEDIUM"]
-TEXT_FONT = ("Segoe UI", -24)  # negative means the size is in pixels
 TEXT_COLOR = "white"  # text is visible right away, unlike shapes
-FRAME_MS = 16  # ~60 fps
+TARGET_FPS = 60
+MAX_FRAME_TIME = 0.1  # seconds; after a pause, like dragging the window, objects don't leap ahead
 FPS_PERIOD = 0.5  # seconds to average the fps over, so the number is readable
 SCRIPTS = Path(__file__).parent / "scripts"
 
@@ -39,7 +43,7 @@ STATS = {"fps": 0}  # measured by the main loop; 0 until the first half second h
 # Built-in functions that give a value. Usable anywhere a number goes.
 FUNCTIONS = {"get_fps": lambda: STATS["fps"]}
 
-PRESSED = set()  # lowercased keysyms of keys currently held down
+PRESSED = set()  # lowercased names of the keys currently held down
 OBJECTS = {}  # lowercased name -> GameObject or TextObject (names are case-insensitive)
 
 
@@ -116,7 +120,8 @@ def require_number(value, text):
 
 
 class Expression:
-    """Works out the value of an expression. Each method reads one part of the grammar."""
+    """Reads an expression. Each method reads one part of the grammar and returns a function
+    that works out its value, so the text is only read once however often it's needed."""
 
     TOKEN = re.compile(r'"[^"]*"|\d+(?:\.\d+)?|[A-Za-z_]\w*|[-+*/()]|\S')
 
@@ -136,8 +141,8 @@ class Expression:
     def number(self, value):
         return require_number(value, self.text)
 
-    def result(self):
-        """The value of the entire text: one sum with nothing left over."""
+    def whole(self):
+        """The entire text: one sum with nothing left over."""
         value = self.sum()
         if self.peek() is not None:
             raise ValueError(f"unexpected {self.peek()!r} in {self.text!r}")
@@ -146,28 +151,15 @@ class Expression:
     def sum(self):  # product (('+'|'-') product)*
         value = self.product()
         while self.peek() in ("+", "-"):
-            op = self.take()
-            right = self.product()
-            if op == "-":
-                value = self.number(value) - self.number(right)
-            elif isinstance(value, str) or isinstance(right, str):
-                value = as_text(value) + as_text(right)
-            else:
-                value += right
+            combine = self.add if self.take() == "+" else self.subtract
+            value = functools.partial(combine, value, self.product())
         return value
 
     def product(self):  # factor (('*'|'/') factor)*
         value = self.factor()
         while self.peek() in ("*", "/"):
-            op = self.take()
-            value = self.number(value)
-            right = self.number(self.factor())
-            if op == "*":
-                value *= right
-            elif right == 0:
-                raise ValueError(f"division by zero in {self.text!r}")
-            else:
-                value /= right
+            combine = self.multiply if self.take() == "*" else self.divide
+            value = functools.partial(combine, value, self.factor())
         return value
 
     def factor(self):  # number | "text" | CONSTANT | function '(' ')' | '-' factor | '(' sum ')'
@@ -175,7 +167,7 @@ class Expression:
             raise ValueError(f"incomplete expression: {self.text!r}")
         token = self.take()
         if token == "-":
-            return -self.number(self.factor())
+            return functools.partial(self.negate, self.factor())
         if token == "(":
             value = self.sum()
             if self.peek() != ")":
@@ -183,15 +175,16 @@ class Expression:
             self.take()
             return value
         if token[0].isdigit():
-            return float(token)
+            number = float(token)
+            return lambda: number
         if len(token) > 1 and token[0] == '"':
-            return token[1:-1]
+            return lambda: token[1:-1]
         if self.peek() == "(" and re.match(r"[A-Za-z_]", token):
             return self.call(token)
         if token.isupper():
             if token not in CONSTANTS:
                 raise ValueError(f"unknown constant: {token}")
-            return CONSTANTS[token]
+            return lambda: CONSTANTS[token]  # looked up each time, since DELTA changes
         raise ValueError(f"unexpected {token!r} in {self.text!r}")
 
     def call(self, name):  # the '(' ')' after a function's name
@@ -201,13 +194,43 @@ class Expression:
         if self.peek() != ")":
             raise ValueError(f"{name} doesn't take any arguments")
         self.take()
-        return FUNCTIONS[name]()
+        return FUNCTIONS[name]
+
+    # These work out a value. left, right and value are functions returned by the methods above.
+
+    def add(self, left, right):
+        a, b = left(), right()
+        if isinstance(a, str) or isinstance(b, str):
+            return as_text(a) + as_text(b)
+        return a + b
+
+    def subtract(self, left, right):
+        a, b = left(), right()
+        return self.number(a) - self.number(b)
+
+    def multiply(self, left, right):
+        return self.number(left()) * self.number(right())
+
+    def divide(self, left, right):
+        a, b = self.number(left()), self.number(right())
+        if b == 0:
+            raise ValueError(f"division by zero in {self.text!r}")
+        return a / b
+
+    def negate(self, value):
+        return -self.number(value())
+
+
+@functools.lru_cache(maxsize=None)
+def read_expression(text):
+    """The function that works out an expression's value."""
+    return Expression(text).whole()
 
 
 def compute(text):
     """Evaluate an expression: numbers, CONSTANTS, functions(), "text", + - * /, parentheses.
     Normal precedence (* and / before + and -). '+' joins if either side is text."""
-    return Expression(text).result()
+    return read_expression(text)()
 
 
 def evaluate(text, whole=True):
@@ -226,6 +249,7 @@ def text_value(source):
         return source
 
 
+@functools.lru_cache(maxsize=None)
 def uses_delta(expr):
     """True if an expression depends on the frame time, so it means 'this frame' not 'in total'."""
     return re.search(r"\bDELTA\b", expr) is not None
@@ -384,7 +408,7 @@ def parse_actions(text):
     return actions
 
 
-# ---- Drawing ----
+# ---- Shapes ----
 
 def centered(size):
     """The offsets from a center that cover size cells."""
@@ -440,56 +464,12 @@ def cells(loc, mods, clip=True):
     return {(cx, cy) for cx, cy in shape if 0 <= cx < SIZE and 0 <= cy < SIZE}
 
 
-def row_runs(xs):
-    """Group the x positions in one row into a set of (left, right) runs; right is exclusive."""
-    runs = []
-    for x in sorted(xs):
-        if runs and runs[-1][1] == x:
-            runs[-1][1] = x + 1
-        else:
-            runs.append([x, x + 1])
-    return {tuple(run) for run in runs}
-
-
-def fill(image, color, shape, x0=0, y0=0):
-    """Color a set of cells on an image whose top-left cell is (x0, y0).
-
-    Cells are grouped into rectangles first; coloring them one at a time is very slow.
-    """
-    def put_block(left, right, top, bottom):
-        image.put(color, to=(left - x0, top - y0, right - x0, bottom - y0))
-
-    rows = {}
-    for x, y in shape:
-        rows.setdefault(y, []).append(x)
-    open_blocks = {}  # (left, right) -> top row, for blocks that reach the previous row
-    bottom = None  # the row just below the previous one, where open blocks end
-    for y in sorted(rows):
-        runs = row_runs(rows[y])
-        for (left, right), top in list(open_blocks.items()):
-            if (left, right) not in runs or y != bottom:
-                put_block(left, right, top, bottom)
-                del open_blocks[left, right]
-        for run in runs:
-            open_blocks.setdefault(run, y)
-        bottom = y + 1
-    for (left, right), top in open_blocks.items():
-        put_block(left, right, top, bottom)
-
-
-def check_color(canvas, color):
-    canvas.winfo_rgb(color)  # raises TclError for unknown colors
-
-
-def draw_text(canvas, loc, text, color, tag):
-    """Draw text with its top-left corner at a location."""
-    return canvas.create_text(*loc, anchor="nw", text=text, fill=color, font=TEXT_FONT, tags=tag)
-
-
 # ---- Colliders and conditions ----
 
-# Directions from 0 to 90 degrees, used to look for a gap between two colliders.
-DIRECTIONS = [(math.cos(math.radians(a)), math.sin(math.radians(a))) for a in range(91)]
+# Directions from 0 to 90 degrees, used to look for a gap between two colliders. Straight
+# across and straight down come first, since most gaps show up there.
+DIRECTIONS = [(math.cos(math.radians(a)), math.sin(math.radians(a)))
+              for a in (0, 90, *range(1, 90))]
 
 
 class Collider:
@@ -531,8 +511,83 @@ def collides(a, b):
         return False
     (ax, ay), (bx, by) = a.center(), b.center()
     dx, dy = abs(ax - bx), abs(ay - by)
+    if (dx >= a.collider.half_w + b.collider.half_w
+            or dy >= a.collider.half_h + b.collider.half_h):
+        return False
+    if a.collider.kind == b.collider.kind == "BOX":
+        return True
     return all(dx * ux + dy * uy < a.collider.reach(ux, uy) + b.collider.reach(ux, uy)
                for ux, uy in DIRECTIONS)
+
+
+class ColliderGrid:
+    """Sorts objects with colliders into squares, so each is only checked against nearby ones.
+
+    An object's squares are updated when it gets a collider and at the end of its update.
+    """
+
+    SQUARE = 64  # pixels
+    MOST_SQUARES = 64  # anything covering more than this is checked against everything instead
+
+    def __init__(self):
+        self.clear()
+
+    def clear(self):
+        self.squares = {}  # (column, row) -> objects there
+        self.big = set()  # objects that cover too many squares
+        self.places = {}  # object -> its area in squares, or None if it's in big
+
+    def area(self, obj):
+        """The squares an object covers: (left, top, right, bottom), or None if too many."""
+        x, y = obj.center()
+        half_w, half_h = obj.collider.half_w, obj.collider.half_h
+        left, right = int((x - half_w) // self.SQUARE), int((x + half_w) // self.SQUARE)
+        top, bottom = int((y - half_h) // self.SQUARE), int((y + half_h) // self.SQUARE)
+        if (right - left + 1) * (bottom - top + 1) > self.MOST_SQUARES:
+            return None
+        return left, top, right, bottom
+
+    @staticmethod
+    def squares_in(area):
+        left, top, right, bottom = area
+        return [(column, row) for column in range(left, right + 1)
+                for row in range(top, bottom + 1)]
+
+    def place(self, obj):
+        """Put an object in the squares it covers now."""
+        area = self.area(obj)
+        if obj in self.places:
+            if self.places[obj] == area:
+                return
+            self.remove(obj)
+        self.places[obj] = area
+        if area is None:
+            self.big.add(obj)
+        else:
+            for square in self.squares_in(area):
+                self.squares.setdefault(square, set()).add(obj)
+
+    def remove(self, obj):
+        if obj not in self.places:
+            return
+        area = self.places.pop(obj)
+        if area is None:
+            self.big.discard(obj)
+            return
+        for square in self.squares_in(area):
+            self.squares[square].discard(obj)
+            if not self.squares[square]:
+                del self.squares[square]
+
+    def near(self, obj):
+        """Every object close enough that it might touch this one."""
+        area = self.area(obj)
+        if area is None:
+            return list(self.places)
+        return self.big.union(*(self.squares.get(square, ()) for square in self.squares_in(area)))
+
+
+GRID = ColliderGrid()
 
 
 def is_collided_with(obj, target):
@@ -540,7 +595,9 @@ def is_collided_with(obj, target):
     if target:
         other = OBJECTS.get(target.lower())
         return other is not None and collides(obj, other)
-    return any(collides(obj, other) for other in OBJECTS.values())
+    if obj.collider is None:
+        return False
+    return any(collides(obj, other) for other in GRID.near(obj))
 
 
 @dataclass
@@ -591,13 +648,13 @@ class Print:
 
 
 class SceneObject:
-    """What shapes and text have in common: a named canvas item that commands act on.
+    """What shapes and text have in common: a named sprite that commands act on.
 
-    Subclasses set self.size (width, height) and have a set_color method.
+    Subclasses set self.size (width, height).
     """
 
-    def __init__(self, canvas, item, x, y):
-        self.canvas, self.item = canvas, item
+    def __init__(self, renderer, sprite, x, y):
+        self.renderer, self.sprite = renderer, sprite
         self.x, self.y = x, y
         self.drawn_at = (x, y)
         self.color = None
@@ -613,13 +670,23 @@ class SceneObject:
     def center(self):
         return self.x + self.size[0] / 2, self.y + self.size[1] / 2
 
+    def set_color(self, color):
+        if color != self.color:
+            self.color = color
+            self.sprite.set_color(parse_color(color))
+
+    def set_collider(self, collider):
+        self.collider = collider
+        GRID.place(self)
+
     def can_collide(self):
         """True if the object has a collider, or a command that could give it one."""
         return self.collider is not None or bool(self.colliders)
 
     def take_over(self, old):
         """Keep the collider and commands of the object this one replaces."""
-        self.collider = old.collider
+        if old.collider:
+            self.set_collider(old.collider)
         self.colliders = old.colliders
         self.prints = old.prints
         self.colors = old.colors
@@ -636,7 +703,7 @@ class SceneObject:
         """
         try:
             action(*args)
-        except (ValueError, tk.TclError) as e:
+        except ValueError as e:
             message = f"{where}: {e}"
             if message not in self.reported:
                 self.reported.add(message)
@@ -646,7 +713,7 @@ class SceneObject:
         """Run one frame of every command."""
         for condition, collider in self.colliders:
             if is_true(condition, self):
-                self.collider = collider
+                self.set_collider(collider)
         for entry in self.prints:
             self.attempt(entry.where, self.update_print, entry)
         for condition, color in self.colors:
@@ -658,6 +725,8 @@ class SceneObject:
         for move in self.moves:
             if is_true(move.condition, self):
                 self.attempt(move.where, self.update_move, move, dt)
+        if self.collider:
+            GRID.place(self)
         self.redraw()
 
     def update_print(self, entry):
@@ -682,63 +751,47 @@ class SceneObject:
                 return
             step = min(dt, move.time_left)
             move.time_left -= step
-        if move.axis == "x":
-            self.x += speed * step
-        else:
-            self.y += speed * step
+        position = getattr(self, move.axis) + speed * step
+        if not math.isfinite(position):
+            raise ValueError("the object moved too far away")
+        setattr(self, move.axis, position)
 
     def redraw(self):
-        """Move the canvas item to where the object is now."""
-        # Place on whole pixels: fractional positions make Tk redraw the old spot
-        # slightly wrong, which can leave a trail behind moving objects.
+        """Move the sprite to where the object is now, on whole pixels so it stays sharp."""
         pos = (round(self.x), round(self.y))
         if pos != self.drawn_at:
             self.drawn_at = pos
-            self.canvas.coords(self.item, *pos)
+            self.sprite.move(*pos)
 
 
 class GameObject(SceneObject):
     """An object with a shape, made of a set of cells."""
 
-    def __init__(self, canvas, shape):
+    def __init__(self, renderer, shape):
         xs = [x for x, _ in shape]
         ys = [y for _, y in shape]
-        self.shape = shape
-        self.x0, self.y0 = min(xs), min(ys)  # the shape's top-left cell; doesn't move with x and y
-        self.size = (max(xs) - self.x0, max(ys) - self.y0)
-        # A fresh PhotoImage is fully transparent, so the object is invisible until colored.
-        self.image = tk.PhotoImage(width=self.size[0] + 1, height=self.size[1] + 1)
-        item = canvas.create_image(self.x0, self.y0, anchor="nw", image=self.image)
-        super().__init__(canvas, item, self.x0, self.y0)
-
-    def set_color(self, color):
-        if color != self.color:
-            self.color = color
-            fill(self.image, color, self.shape, self.x0, self.y0)
+        x, y = min(xs), min(ys)  # the shape's top-left cell
+        self.size = (max(xs) - x, max(ys) - y)
+        sprite = renderer.add_shape(shape, x, y, self.size[0] + 1, self.size[1] + 1)
+        super().__init__(renderer, sprite, x, y)
 
 
 class TextObject(SceneObject):
     """An object that shows text instead of a shape."""
 
-    def __init__(self, canvas, loc, text):
-        super().__init__(canvas, draw_text(canvas, loc, text, TEXT_COLOR, "text"), *loc)
+    def __init__(self, renderer, loc, text):
+        super().__init__(renderer, renderer.add_text(text, *loc, TEXT_COLOR), *loc)
         self.color = TEXT_COLOR
         self.text = text
         self.measure()
 
     def measure(self):
-        left, top, right, bottom = self.canvas.bbox(self.item) or (0, 0, 0, 0)
-        self.size = (right - left, bottom - top)
-
-    def set_color(self, color):
-        if color != self.color:
-            self.color = color
-            self.canvas.itemconfigure(self.item, fill=color)
+        self.size = (self.sprite.width, self.sprite.height)
 
     def set_text(self, text):
         if text != self.text:
             self.text = text
-            self.canvas.itemconfigure(self.item, text=text)
+            self.renderer.set_text(self.sprite, text)
             self.measure()
 
 
@@ -747,7 +800,7 @@ class TextObject(SceneObject):
 # frame. Stored expressions are worked out here too, just so their errors show at load.
 
 def command_color(obj, condition, color):
-    check_color(obj.canvas, color)
+    parse_color(color)  # raises an error for unknown colors
     if condition:
         obj.colors.append((condition, color))
     else:
@@ -768,7 +821,7 @@ def command_create_collider(obj, condition, args):
     if condition:
         obj.colliders.append((condition, collider))
     else:
-        obj.collider = collider
+        obj.set_collider(collider)
 
 
 def command_print(obj, where, condition, message):
@@ -816,9 +869,8 @@ def read_script(path):
 class ScriptRunner:
     """Runs the statements in the scripts, once each, when the game starts."""
 
-    def __init__(self, canvas, background):
-        self.canvas = canvas
-        self.background = background  # the image that paint statements draw on
+    def __init__(self, renderer):
+        self.renderer = renderer
         # lowercased file name without .gs -> [(line number, statement)]
         self.scripts = {path.stem.lower(): list(statements(read_script(path)))
                         for path in sorted(SCRIPTS.glob("*.gs"))}
@@ -859,7 +911,7 @@ class ScriptRunner:
             self.where, self.current = f"{key}.gs:{number}", key
             try:
                 self.run_statement(line)
-            except (ValueError, tk.TclError) as e:
+            except ValueError as e:
                 print(f"{self.where}: {e}", file=sys.stderr)
         self.where, self.current = outer  # after an import, carry on in the script that did it
 
@@ -896,19 +948,19 @@ class ScriptRunner:
         key = name.lower()
         loc, mods, color = parse_stmt(definition)
         if color:
-            check_color(self.canvas, color)  # before anything is created or replaced
+            parse_color(color)  # check it before anything is created or replaced
         text = text_of(mods)
         if text is None:
             # Keep off-screen parts; it may move on screen.
-            obj = GameObject(self.canvas, cells(loc, mods, clip=False))
-            self.canvas.tag_raise("text")  # text stays in front of shapes
+            obj = GameObject(self.renderer, cells(loc, mods, clip=False))
         else:
-            obj = TextObject(self.canvas, loc, text)
+            obj = TextObject(self.renderer, loc, text)
         old = OBJECTS.get(key)
         OBJECTS[key] = obj
         if old:
             obj.take_over(old)
-            self.canvas.delete(old.item)
+            GRID.remove(old)
+            self.renderer.remove(old.sprite)
         if color:
             obj.set_color(color)
         if old and old.texts and not isinstance(obj, TextObject):
@@ -928,13 +980,12 @@ class ScriptRunner:
 
     def paint(self, line):
         loc, mods, color = parse_stmt(line)
-        check_color(self.canvas, color)
+        parse_color(color)  # raises an error for unknown colors
         text = text_of(mods)
         if text is None:
-            fill(self.background, color, cells(loc, mods))
-        else:  # painted text goes behind every object
-            item = draw_text(self.canvas, loc, text, color, "painted")
-            self.canvas.tag_raise(item, "background")
+            self.renderer.paint(color, cells(loc, mods))
+        else:
+            self.renderer.add_text(text, *loc, color, painted=True)
 
     def report_missing_colliders(self):
         for where, name, target in self.collision_checks:
@@ -950,54 +1001,60 @@ class ScriptRunner:
 # ---- The main loop ----
 
 class GameLoop:
-    """Updates every object about 60 times a second, and measures the fps."""
+    """Updates and draws everything TARGET_FPS times a second, and measures the fps."""
 
-    def __init__(self, root):
-        self.root = root
-        self.last = self.counted_from = time.perf_counter()
+    def __init__(self, renderer, uncapped=False):
+        self.renderer = renderer
+        self.uncapped = uncapped
+        self.last = self.counted_from = self.due = time.perf_counter()
         self.frames = 0  # frames since counted_from
+        self.update_time = self.draw_time = 0.0  # total seconds since counted_from
 
-    def tick(self):
+    def run(self):
+        """Run frames until the window is closed."""
+        while self.renderer.read_events(PRESSED):
+            self.frame()
+            if not self.uncapped:
+                self.wait()
+
+    def frame(self):
         now = time.perf_counter()
-        dt, self.last = now - self.last, now
+        dt, self.last = min(now - self.last, MAX_FRAME_TIME), now
         CONSTANTS["DELTA"] = dt
         self.count_frame(now)
         for obj in OBJECTS.values():
             obj.update(dt)
-        self.root.after(FRAME_MS, self.tick)
+        updated = time.perf_counter()
+        self.renderer.draw()
+        self.renderer.show()
+        if self.uncapped:
+            self.renderer.finish()
+        self.update_time += updated - now
+        self.draw_time += time.perf_counter() - updated
+
+    def wait(self):
+        """Sleep until the next frame is due. After a slow frame, don't rush to catch up."""
+        now = time.perf_counter()
+        self.due = max(self.due + 1 / TARGET_FPS, now)
+        time.sleep(self.due - now)
 
     def count_frame(self, now):
-        self.frames += 1
         elapsed = now - self.counted_from
-        if elapsed >= FPS_PERIOD:
+        if elapsed >= FPS_PERIOD and self.frames:
             STATS["fps"] = max(1, round(self.frames / elapsed))
+            if self.uncapped:
+                print(f"{STATS['fps']} fps | update {self.update_time / self.frames * 1000:.2f} ms"
+                      f" | draw {self.draw_time / self.frames * 1000:.2f} ms", flush=True)
             self.counted_from, self.frames = now, 0
-
-
-def open_window():
-    """Create the window. Returns it, its canvas, and the image behind everything."""
-    root = tk.Tk()
-    root.title("SGE")
-    root.resizable(False, False)
-    canvas = tk.Canvas(root, width=SIZE, height=SIZE, bg=BACKGROUND, highlightthickness=0)
-    canvas.pack()
-    background = tk.PhotoImage(width=SIZE, height=SIZE)
-    background.put(BACKGROUND, to=(0, 0, SIZE, SIZE))
-    canvas.create_image(0, 0, anchor="nw", image=background, tags="background")
-
-    root.bind("<KeyPress>", lambda e: PRESSED.add(e.keysym.lower()))
-    root.bind("<KeyRelease>", lambda e: PRESSED.discard(e.keysym.lower()))
-    root.bind("<FocusOut>", lambda e: PRESSED.clear())  # don't leave keys stuck down
-    return root, canvas, background
+            self.update_time = self.draw_time = 0.0
+        self.frames += 1
 
 
 def main():
-    # The canvas doesn't keep its images alive: background would disappear from the window
-    # if this variable didn't last until the main loop ends.
-    root, canvas, background = open_window()
-    ScriptRunner(canvas, background).run_all()
-    GameLoop(root).tick()
-    root.mainloop()
+    renderer = Renderer(SIZE, "SGE", BACKGROUND)
+    ScriptRunner(renderer).run_all()
+    GameLoop(renderer, uncapped="--uncapped" in sys.argv[1:]).run()
+    renderer.close()
 
 
 if __name__ == "__main__":

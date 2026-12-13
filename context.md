@@ -2,13 +2,16 @@
 
 Where the project stands as of 2026-12-13, for picking the work back up in a new session.
 
-SGE is a small game engine written in Python with tkinter (standard library only). It runs `.gs` scripts and draws them in an 800x800 window. Scripts use SGE's own language, which has a matching VS Code extension.
+SGE is a small game engine written in Python. It uses pygame-ce for the window, keys and fonts, and ModernGL to draw on the GPU. It runs `.gs` scripts and draws them in an 800x800 window. Scripts use SGE's own language, which has a matching VS Code extension.
 
 ## Files
 
 | Path | What it is |
 |---|---|
-| `engine.py` | The whole engine. Run it with `python engine.py`. |
+| `engine.py` | The language and game logic. Run it with `python engine.py`; add `--uncapped` to remove the 60 FPS limit and print timings. |
+| `renderer.py` | The window, keyboard and drawing. The only file that uses pygame or ModernGL. Lighting should go here. |
+| `requirements.txt` | The libraries to install. |
+| `tests/` | The engine checks. |
 | `grammar.txt` | The language reference: grammar first, then the rules in plain English. |
 | `scripts/` | The game scripts. Every `.gs` file here runs, except files that another script imports from. |
 | `scripts/starter.gs` | A blue player moved with WASD, and a red box that prints when the player hits it. |
@@ -65,6 +68,7 @@ import "fps_counter" from fps_counter
 9. **Refactor of `engine.py`** with the code-simplifier agent, with no intended behavior change. `main()` is now tiny, and the file is split into labeled sections.
 10. **Major bug fixes** in `engine.py` and `grammar.txt` (see Bugs). The extension didn't need changes.
 11. **`bring` renamed to `import`** in the engine, grammar and extension (0.9.0). `bring` no longer works.
+12. **Moved from tkinter to the GPU** (`renderer.py`), to make room for lighting and physics. Expressions are now read once instead of every frame, and collisions only check nearby objects (`ColliderGrid`). The language didn't change.
 
 ## Decisions to keep in mind
 
@@ -72,6 +76,7 @@ The user specified the syntax. These behaviors were chosen while building it and
 
 - A conditional `print` fires once per change instead of about 60 times a second.
 - A file that something is imported from stops running by itself. Otherwise `import` would do almost nothing, since every script runs automatically.
+- A frame never counts as more than 0.1 seconds (`MAX_FRAME_TIME`), so objects don't leap after a pause. Dragging the window may pause the game.
 - Text starts white and stays in front of shapes. `fps_counter.gs` sets no color, and the player starts on top of it.
 
 The user set `THICK` to 20 (it was 12).
@@ -81,14 +86,17 @@ The user set `THICK` to 20 (it was 12).
 ### Fixed
 
 - The extension wasn't really installed (see step 1).
-- Painting an 800x800 rectangle took 60 seconds because pixels were drawn one at a time. `fill()` now draws whole rectangles, which takes about half a second. Keep it that way.
-
+- Painting an 800x800 rectangle took 60 seconds because pixels were drawn one at a time. `fill()` was changed to draw whole rectangles. `blocks()` in `renderer.py` does this now. Keep it that way.
 - **Mid-game freeze.** An error in a command during a frame is now printed once with its line number. That command is skipped for the frame and everything else keeps running (`SceneObject.attempt`).
 - **Redefining an object** keeps its collider and commands, and its color unless the new line gives one (`take_over`). Switching between text and a shape resets the color. Turning text into a shape also removes its `set_text` commands, with a message.
 - **Combining shapes** draws all of them: `radius(3), line(9, x)`.
 - **`"middle"` in quotes** works as a location.
 - **An `obj` line with a bad color** no longer creates or replaces anything.
 - **Scripts are read as UTF-8**, with or without a BOM. Invalid bytes become a replacement character.
+- **Low frame rate** (43 to 54 FPS). Windows' default timer only wakes about every 15.6 ms, so a 16 ms wait often took 31. The loop now sleeps until each frame is due, and holds 60.
+- **Colors with spaces** (`sky blue`) failed on shapes. They work now.
+- **Colliders exactly touching** sometimes counted as a collision because of rounding. They never do now.
+- **The top of the window was off screen** at 150% display scaling, hiding the FPS counter and title bar. Windows had enlarged the window to 1200 pixels. It's now exactly 800 pixels, whatever the scaling, and its top always stays on screen (`window_position`).
 
 ### Open
 
@@ -99,28 +107,43 @@ Both are minor.
 
 ### Worth a look
 
-- The frame rate measured 43 to 54 FPS, not the intended 60. The engine waits a fixed 16 ms on top of each frame's own work. Movement speed isn't affected.
 - In `starter.gs`, the player is about 40 pixels wide but its collider is `CIRCLE, 20, 20`, half that size. Collisions register only once the shapes visibly overlap. This may be intentional.
+
+## Speed
+
+Measured uncapped on this PC (RTX 2070 SUPER), with objects moving a normal 1/60 s per frame:
+
+| Scene | tkinter (before) | GPU (now) |
+|---|---|---|
+| The scripts in `scripts/` | 4133 FPS | 2318 FPS |
+| 200 moving objects | 66 | 1375 |
+| 500 moving objects | 27 | 705 |
+| 1000 moving objects | not comparable | 364 |
+| 200 moving, all checking collisions | 20 | 539 |
+| 1000 moving, all checking collisions | not tested | 85 |
+
+Tiny scenes are slower than before because the GPU redraws the whole screen every frame. With many objects, the Python updates are now the limit, not the drawing.
+
+A prototype drew 1000 sprites plus a full-screen pass with 16 simple lights in 0.88 ms.
 
 ## Testing
 
-- After the bug fixes, all 53 earlier engine checks still passed, along with new checks for each fix, and the real game ran with both scripts. The new checks (`bugs.py`) and the engine from before the fixes (`backup/engine.py`) are in `C:\Users\garro\AppData\Local\Temp\claude\s\974399670776\scratchpad`, which may also be cleared.
-- All 53 engine checks passed after the refactor, with the same output as before it. A comparison of the old and new engines on 273 scripts found no differences, and the real game ran with both scripts.
-- Not tested: physical key presses (tests simulate them), and the extension's highlighting and suggestions inside VS Code itself. The suggestions were tested with a stand-in for the editor.
-- The tests and the pre-refactor engine are not part of the project. They are in a temporary folder that may be cleared: `C:\Users\garro\AppData\Local\Temp\claude\s\074722268304\scratchpad` (`test.py`, `compare_engines.py`, `engine-before-refactor.py`).
+- Run `python -m unittest discover tests`. It uses a hidden window and takes about 10 seconds.
+- The GPU version was compared with the tkinter one: shapes matched on every pixel, and expressions and simulated games gave the same results. Text looks nearly the same. Letter joining in Hindi, and slightly in Arabic, isn't as good as before.
+- Not tested: physical key presses (tests send simulated ones), other computers, and the extension's highlighting inside VS Code.
 
 ## Working on it
 
 - **Changing the language** means updating `engine.py`, `grammar.txt`, and the extension (`extension.js` for suggestions, `syntaxes/sge.tmLanguage.json` for highlighting).
 - **Changing the extension** means raising the version in `package.json`, repackaging and reinstalling, then running **Developer: Reload Window**. VS Code uses its own copy, so editing `vscode-sge/` alone does nothing.
-- Node isn't available on the command line here, so `vsce` won't run. The `.vsix` is a zip file and has been built with a Python script (`pack.py` in the temporary folder above). The version in its `extension.vsixmanifest` must match `package.json`.
+- Node isn't available on the command line here, so `vsce` won't run. The `.vsix` is a zip file and has been built with a Python script (`C:\Users\garro\AppData\Local\Temp\claude\s\074722268304\scratchpad\pack.py`, which may be cleared). The version in its `extension.vsixmanifest` must match `package.json`.
 - `engine.py` uses Windows (CRLF) line endings.
 
 ## Possible next steps
 
 Discussed but not asked for:
 
-- Get the frame rate closer to 60.
+- Lighting and physics (the user plans to add both).
 - Make colliders block movement.
 - Add a font size option for text.
-- Move the tests into the project.
+- Speed up updates further if games need more than about 1000 moving objects.
