@@ -12,6 +12,7 @@ the main loop. The window, keyboard and drawing are in renderer.py.
 """
 import functools
 import math
+import operator
 import re
 import sys
 import time
@@ -267,6 +268,9 @@ ACTION = re.compile(r"(?:\[" + TEXT + r"\])?\s*(.*)")  # [condition]command
 BLOCK_START = re.compile(r"\[\s*(?:\[|$)")  # '[[', or a '[' that ends its line
 BRANCH = re.compile(r"\s*\[" + TEXT + r"\]" + TEXT)  # one [condition]command inside a block
 
+# The start of a command without an object: [condition]command, or a command by itself.
+NO_OBJECT = re.compile(r"\[|(?:print|move|create_collider|set_text)\s*\(")
+
 MIDDLE_NAMES = ("middle", "MIDDLE")
 
 
@@ -288,8 +292,9 @@ def statements(text):
         start, stmt = i, lines[i]
         i += 1
         m = OBJ_CMD.fullmatch(stmt)
-        if m and BLOCK_START.match(m.group(2)):
-            depth = bracket_depth(m.group(2))
+        action = stmt if NO_OBJECT.match(stmt) else m.group(2) if m else ""
+        if BLOCK_START.match(action):
+            depth = bracket_depth(action)
             while depth > 0 and i < len(lines) and (not lines[i] or lines[i][0] in "[]"):
                 stmt += " " + lines[i]
                 depth += bracket_depth(lines[i])
@@ -306,6 +311,8 @@ def is_location(text):
 
 def match_object_command(line):
     """Match name:action. A paint statement looks the same but starts with a location."""
+    if NO_OBJECT.match(line):
+        return None
     m = OBJ_CMD.fullmatch(line)
     return m if m and not is_location(m.group(1)) else None
 
@@ -608,12 +615,57 @@ def is_collided_with(obj, target):
 
 @dataclass
 class Condition:
-    """What goes in the [ ] before a command, like is_pressed(F)."""
+    """A check in the [ ] before a command, like is_pressed(F)."""
     name: str
     arg: str  # the key for is_pressed, the object name (or "") for is_collided_with
 
 
+# What each comparison does, and whether it only works on numbers.
+COMPARISONS = {
+    "==": (operator.eq, False), "!=": (operator.ne, False),
+    "<": (operator.lt, True), ">": (operator.gt, True),
+    "<=": (operator.le, True), ">=": (operator.ge, True),
+}
+
+
+@dataclass
+class Comparison:
+    """Two expressions compared in the [ ] before a command, like get_fps() < 30."""
+    left: str
+    symbol: str
+    right: str
+
+    def is_true(self):
+        compare, numbers_only = COMPARISONS[self.symbol]
+        left, right = compute(self.left), compute(self.right)
+        if numbers_only:
+            require_number(left, self.left)
+            require_number(right, self.right)
+        return compare(left, right)
+
+
+def parse_comparison(text):
+    """Read left symbol right, or return None if there's nothing being compared."""
+    masked = mask_quotes(text)
+    found = list(re.finditer(r"[=!]=|[<>]=?", masked))
+    if not found:
+        if "=" in masked:
+            raise ValueError(f"use == to compare, not =, in {text!r}")
+        return None
+    if len(found) > 1:
+        raise ValueError(f"a condition can only have one comparison: {text!r}")
+    start, end = found[0].span()
+    comparison = Comparison(text[:start].strip(), text[start:end], text[end:].strip())
+    comparison.is_true()  # worked out here just so its errors show at load
+    return comparison
+
+
 def parse_condition(text):
+    # Names can have symbols in them, so checks like is_collided_with(a<b) are ruled out first.
+    if not re.fullmatch(r"\s*(is_pressed|is_collided_with)\s*\([^()]*\)\s*", mask_quotes(text)):
+        comparison = parse_comparison(text)
+        if comparison:
+            return comparison
     name, args = parse_modifier(text, raw_args=True)
     if name not in ("is_pressed", "is_collided_with"):
         raise ValueError(f"unknown condition: {name}")
@@ -628,6 +680,8 @@ def is_true(condition, obj):
     """Check a condition for an object. A command without one (None) always runs."""
     if condition is None:
         return True
+    if isinstance(condition, Comparison):
+        return condition.is_true()
     if condition.name == "is_pressed":
         return condition.arg.lower() in PRESSED
     return is_collided_with(obj, condition.arg)
@@ -653,25 +707,60 @@ class Print:
     was_true: bool = False  # was the condition true last frame
 
 
-class SceneObject:
+class CommandRunner:
+    """Runs commands every frame. Used as it is for commands without an object."""
+
+    def __init__(self):
+        self.prints = []  # Print
+        self.reported = set()  # errors already shown, so they don't repeat every frame
+
+    def attempt(self, where, condition, action, *args):
+        """Do something if its condition holds. An error is shown once, and the rest keeps running.
+
+        Expressions are checked at load, but can still fail later, like 1 / (get_fps() - 4).
+        """
+        try:
+            if is_true(condition, self):
+                action(*args)
+        except ValueError as e:
+            message = f"{where}: {e}"
+            if message not in self.reported:
+                self.reported.add(message)
+                print(message, file=sys.stderr, flush=True)
+
+    def update_prints(self):
+        for entry in self.prints:
+            self.attempt(entry.where, None, self.update_print, entry)
+
+    def update_print(self, entry):
+        """Print once each time the condition becomes true, not every frame."""
+        was_true = entry.was_true
+        entry.was_true = is_true(entry.condition, self)
+        if entry.was_true and not was_true:
+            print(text_value(entry.message), flush=True)
+
+
+NO_OBJECT_COMMANDS = CommandRunner()  # the commands that aren't about any object
+
+
+class SceneObject(CommandRunner):
     """What every object has in common: a name, a position and commands.
 
     Subclasses set self.size (width, height).
     """
 
     def __init__(self, renderer, sprite, x, y):
+        super().__init__()
         self.renderer, self.sprite = renderer, sprite  # the sprite is None for an EmptyObject
         self.x, self.y = x, y
         self.drawn_at = (x, y)
         self.color = None
         self.collider = None
-        # Commands that are checked every frame:
-        self.colliders = []  # (condition, collider) - put on once the condition holds
-        self.prints = []  # Print
-        self.colors = []  # (condition, color) - applied each frame while the condition holds
+        # Commands that are checked every frame, besides prints:
+        self.colliders = []  # (where, condition, collider) - put on once the condition holds
+        self.colors = []  # (where, condition, color) - applied each frame while the condition holds
         self.texts = []  # (where, condition or None, text expr) - only a TextObject gets these
         self.moves = []  # Move; all add together
-        self.reported = set()  # errors already shown, so they don't repeat every frame
 
     def center(self):
         return self.x + self.size[0] / 2, self.y + self.size[1] / 2
@@ -703,45 +792,20 @@ class SceneObject:
         if type(self) is type(old) and old.color:
             self.set_color(old.color)
 
-    def attempt(self, where, action, *args):
-        """Do part of a frame. An error is shown once, and everything else keeps running.
-
-        Expressions are checked at load, but can still fail later, like 1 / (get_fps() - 4).
-        """
-        try:
-            action(*args)
-        except ValueError as e:
-            message = f"{where}: {e}"
-            if message not in self.reported:
-                self.reported.add(message)
-                print(message, file=sys.stderr, flush=True)
-
     def update(self, dt):
         """Run one frame of every command."""
-        for condition, collider in self.colliders:
-            if is_true(condition, self):
-                self.set_collider(collider)
-        for entry in self.prints:
-            self.attempt(entry.where, self.update_print, entry)
-        for condition, color in self.colors:
-            if is_true(condition, self):
-                self.set_color(color)
+        for where, condition, collider in self.colliders:
+            self.attempt(where, condition, self.set_collider, collider)
+        self.update_prints()
+        for where, condition, color in self.colors:
+            self.attempt(where, condition, self.set_color, color)
         for where, condition, text in self.texts:
-            if is_true(condition, self):
-                self.attempt(where, self.update_text, text)
+            self.attempt(where, condition, self.update_text, text)
         for move in self.moves:
-            if is_true(move.condition, self):
-                self.attempt(move.where, self.update_move, move, dt)
+            self.attempt(move.where, move.condition, self.update_move, move, dt)
         if self.collider:
             GRID.place(self)
         self.redraw()
-
-    def update_print(self, entry):
-        """Print once each time the condition becomes true, not every frame."""
-        was_true = entry.was_true
-        entry.was_true = is_true(entry.condition, self)
-        if entry.was_true and not was_true:
-            print(text_value(entry.message), flush=True)
 
     def update_text(self, text):
         self.set_text(text_value(text))
@@ -816,12 +880,12 @@ class EmptyObject(SceneObject):
 # Each command_ function runs a command now, or stores it on the object to be checked every
 # frame. Stored expressions are worked out here too, just so their errors show at load.
 
-def command_color(obj, condition, color):
+def command_color(obj, where, condition, color):
     parse_color(color)  # raises an error for unknown colors
     if isinstance(obj, EmptyObject):
         raise ValueError("an empty object has nothing to color")
     if condition:
-        obj.colors.append((condition, color))
+        obj.colors.append((where, condition, color))
     else:
         obj.set_color(color)
 
@@ -835,10 +899,10 @@ def command_move(obj, where, condition, args):
     obj.moves.append(Move(where, condition, speed, axis, seconds, total))
 
 
-def command_create_collider(obj, condition, args):
+def command_create_collider(obj, where, condition, args):
     collider = parse_collider(args)
     if condition:
-        obj.colliders.append((condition, collider))
+        obj.colliders.append((where, condition, collider))
     else:
         obj.set_collider(collider)
 
@@ -860,13 +924,13 @@ def command_set_text(obj, where, condition, message):
 
 def run_command(obj, where, condition, command):
     if "(" not in command:
-        command_color(obj, condition, unquote(command))
+        command_color(obj, where, condition, unquote(command))
         return
     name, args = parse_modifier(command, raw_args=True)
     if name == "move":
         command_move(obj, where, condition, args)
     elif name == "create_collider":
-        command_create_collider(obj, condition, args)
+        command_create_collider(obj, where, condition, args)
     elif name in ("print", "set_text"):
         # parse_modifier removes quotes, but a message needs them to tell text from numbers.
         message = one_text(name, parse_call(command)[1])
@@ -941,6 +1005,8 @@ class ScriptRunner:
             raise ValueError("import needs: import name from file")
         elif m := OBJ_DEF.fullmatch(line):
             self.define_object(unquote(m.group(1)), m.group(2))
+        elif NO_OBJECT.match(line):
+            self.command_without_object(line)
         elif m := match_object_command(line):
             self.command_object(unquote(m.group(1)), m.group(2))
         else:
@@ -999,9 +1065,24 @@ class ScriptRunner:
             raise ValueError("modifiers aren't applicable to objects")
         for cond_text, command in parse_actions(action_text):
             condition = None if cond_text is None else parse_condition(cond_text)
-            if condition and condition.name == "is_collided_with":
+            if isinstance(condition, Condition) and condition.name == "is_collided_with":
                 self.collision_checks.append((self.where, name.lower(), condition.arg))
             run_command(obj, self.where, condition, command)
+
+    def command_without_object(self, action_text):
+        """Run a command that isn't about an object. Only print makes sense without one."""
+        for cond_text, command in parse_actions(action_text):
+            condition = None if cond_text is None else parse_condition(cond_text)
+            if isinstance(condition, Condition) and condition.name == "is_collided_with":
+                raise ValueError("is_collided_with needs an object: name:[is_collided_with()]...")
+            if not command:
+                raise ValueError(f"[{cond_text}] has no command")
+            if command.startswith("["):
+                raise ValueError("missing ']' at the end of the condition")
+            name = command.split("(")[0].strip()
+            if name != "print":
+                raise ValueError(f"{name!r} needs an object: name:{command}")
+            run_command(NO_OBJECT_COMMANDS, self.where, condition, command)
 
     def paint(self, line):
         loc, mods, color = parse_stmt(line)
@@ -1049,6 +1130,7 @@ class GameLoop:
         self.count_frame(now)
         for obj in OBJECTS.values():
             obj.update(dt)
+        NO_OBJECT_COMMANDS.update_prints()
         updated = time.perf_counter()
         self.renderer.draw()
         self.renderer.show()

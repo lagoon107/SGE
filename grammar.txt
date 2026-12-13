@@ -1,10 +1,11 @@
 program : (stmt ("\n" stmt)*)?
-stmt : paint | objdef | objcmd | import
+stmt : paint | objdef | objcmd | import | lonecmd
 import : "import" name "from" file        (file: a script's name without .gs)
 paint : location (":" (modifier (',' modifier)*) ":")? color
 objdef : "obj" name "=" location (":" (modifier (',' modifier)*))? ":" color?
        | "obj" name "=" location "::"        (an empty object)
 objcmd : name ":" (action | branch | "[" branch+ "]")
+lonecmd : action | branch | "[" branch+ "]"        (no object; print is the only action that works)
 branch : "[" condition "]" action
 action : color | command
 command : "move(" speed "," axis "," time ")"
@@ -12,7 +13,8 @@ command : "move(" speed "," axis "," time ")"
         | "print(" message ")"
         | "set_text(" message ")"
 message : value ("+" value)*        (value: "text", a number, a CONSTANT or get_fps())
-condition : "is_pressed(" key ")" | "is_collided_with(" name? ")"
+condition : "is_pressed(" key ")" | "is_collided_with(" name? ")" | value comparison value
+comparison : "==" | "!=" | "<" | ">" | "<=" | ">="
 name : text | '"' text '"'
 
 
@@ -44,6 +46,12 @@ Every branch in a block needs a [condition]. A block can span several lines, one
     [is_pressed(D)]move(150, x, DELTA)
 ]
 Lines inside a block start with '[' or ']'. Blank lines and comments are fine too.
+A condition can compare two values: [get_fps() < 30], [2 == 2] or ["a" != "b"]. Each side can be any
+expression, and text needs quotes. '<', '>', '<=' and '>=' only work on numbers. Text never equals a number.
+A condition holds one comparison.
+'print' doesn't need an object: print("Hi") and [2 == 2]print("Hey!") work by themselves, and so do
+blocks of them. Everything else acts on an object, including is_collided_with.
+Commands without an object aren't imported, since 'import' only loads what's about one object.
 'create_collider' gives an object a collider centered on it, which moves with it. Width and height
 are full sizes in pixels. A CIRCLE with different width and height is an oval.
 'is_collided_with' is true while the object's collider overlaps another one: any other with (),

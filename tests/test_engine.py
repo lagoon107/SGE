@@ -33,6 +33,7 @@ class EngineTest(unittest.TestCase):
         engine.OBJECTS.clear()
         engine.PRESSED.clear()
         engine.GRID.clear()
+        engine.NO_OBJECT_COMMANDS.__init__()
         engine.CONSTANTS["DELTA"] = 0.0
         engine.STATS["fps"] = 0
         if isinstance(scripts, (str, bytes)):
@@ -59,6 +60,7 @@ class EngineTest(unittest.TestCase):
             for _ in range(count):
                 for obj in engine.OBJECTS.values():
                     obj.update(dt)
+                engine.NO_OBJECT_COMMANDS.update_prints()
         return errors.getvalue().strip()
 
     def obj(self, name):
@@ -173,6 +175,79 @@ class Expressions(EngineTest):
         self.assertEqual(engine.compute("DELTA * 2"), 1)
         engine.CONSTANTS["DELTA"] = 2
         self.assertEqual(engine.compute("DELTA * 2"), 4)
+
+
+class Conditions(EngineTest):
+    def printed(self, script, frames=2):
+        self.assertEqual(self.load(script), "")
+        self.assertEqual(self.frames(frames), "")
+        return self.out.getvalue()
+
+    def test_comparisons(self):
+        for condition, true in {
+            "2 == 2": True, "2 == 3": False, "2 != 3": True, "2 != 2": False, "1 < 2": True,
+            "2 < 2": False, "3 > 2": True, "2 > 2": False, "2 <= 2": True, "3 <= 2": False,
+            "2 >= 2": True, "1 >= 2": False, "2==2": True, "1 + 1 == 4 / 2": True,
+            "-1 < (2 - 1) * 3": True, "THICK > SMALL": True, '"a" == "a"': True,
+            '"a" != "b"': True, '"2" == 2': False, '"a" + 1 == "a1"': True,
+            '"<]:=" == "<]:="': True,
+        }.items():
+            with self.subTest(condition):
+                self.assertEqual(self.printed(f'[{condition}]print("Hey!")'),
+                                 "Hey!\n" if true else "")
+
+    def test_changes_while_running(self):
+        self.assertEqual(self.load('[get_fps() >= 30]print("fast")\n'
+                                   "obj p = (0,0):red\np:[get_fps() >= 30]blue\n"
+                                   "p:[get_fps() >= 30]move(10, x, DELTA)"), "")
+        for fps in (0, 30, 60, 10, 30):
+            engine.STATS["fps"] = fps
+            self.frames(dt=0.1)
+        self.assertEqual(self.out.getvalue(), "fast\nfast\n")
+        self.assertEqual((self.obj("p").color, round(self.obj("p").x)), ("blue", 3))
+
+    def test_without_an_object(self):
+        self.assertEqual(self.printed('print("a: (b), c")'), "a: (b), c\n")
+        self.assertEqual(self.printed('[[1 == 1]print("a") [1 == 2]print("b")]'), "a\n")
+        self.assertEqual(self.printed('[ // c\n  [1 == 1]print("a")\n\n  [2 > 1]print("b")\n]\n'
+                                      'print("c")'), "c\na\nb\n")
+        self.assertEqual(self.load("[is_pressed(W)]print(up: now)"), "")
+        engine.PRESSED.add("w")
+        self.frames()
+        self.assertEqual(self.out.getvalue(), "up: now\n")
+
+    def test_not_imported(self):
+        self.assertEqual(self.load({"lib": 'obj a = (0,0):red\nprint("lib")\n[1 == 1]print("lib")',
+                                    "main": "import a from lib"}), "")
+        self.frames()
+        self.assertEqual(self.out.getvalue(), "")
+
+    def test_errors(self):
+        for line, message in {
+            "[2 = 2]print(a)": "use == to compare, not =, in '2 = 2'",
+            "[1 < 2 < 3]print(a)": "a condition can only have one comparison: '1 < 2 < 3'",
+            '["a" < 2]print(a)': "expected a number, not text, in '\"a\"'",
+            "[1 == ]print(a)": "incomplete expression: ''",
+            "[1 / 0 == 1]print(a)": "division by zero in '1 / 0'",
+            "[2 == 2]": "[2 == 2] has no command",
+            "[2 == 2 print(a)": "missing ']' at the end of the condition",
+            "[2 == 2]red": "'red' needs an object: name:red",
+            "[2 == 2]move(1, x, 1)": "'move' needs an object: name:move(1, x, 1)",
+            "move(1, x, 1)": "'move' needs an object: name:move(1, x, 1)",
+            "[is_collided_with()]print(a)":
+                "is_collided_with needs an object: name:[is_collided_with()]...",
+        }.items():
+            with self.subTest(line):
+                self.assertLoadError(line, "a.gs:1: " + message)
+
+    def test_error_during_a_frame(self):
+        for command in ("print(a)", "p:red", "p:move(1, x, 1)", "p:create_collider(BOX, 1, 1)"):
+            with self.subTest(command):
+                name, _, action = command.rpartition(":")
+                line = (name + ":" if name else "") + "[1 / (get_fps() - 4) > 0]" + action
+                self.assertEqual(self.load("obj p = (0,0):blue\n" + line), "")
+                engine.STATS["fps"] = 4
+                self.assertEqual(self.frames(3), "a.gs:2: division by zero in '1 / (get_fps() - 4)'")
 
 
 class Collisions(EngineTest):

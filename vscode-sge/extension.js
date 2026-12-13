@@ -74,6 +74,13 @@ const modifierItems = () => [
   }),
 ];
 
+const printItem = () => item("print", K.Method, {
+  insert: 'print("${1:Hey}")',
+  detail: "print(message)",
+  doc: "Write a message to the terminal. With a condition, it prints once each time " +
+    "the condition becomes true. Works with or without an object.",
+});
+
 const commandItems = () => [
   item("move", K.Method, {
     insert: "move(${1:150}, ${2|x,y|}, ${3:DELTA})",
@@ -94,28 +101,33 @@ const commandItems = () => [
       'Join pieces with `+`: `set_text("FPS: " + get_fps())`',
     command: RETRIGGER,
   }),
-  item("print", K.Method, {
-    insert: 'print("${1:Hey}")',
-    detail: "print(message)",
-    doc: "Write a message to the terminal. With a condition, it prints once each time " +
-      "the condition becomes true.",
-  }),
+  printItem(),
 ];
 
-const guardItems = () => [
+const COMPARISONS = "==,!=,<,>,<=,>=";
+
+/** Conditions with their brackets. Without an object there's nothing to collide. */
+const guardItems = (hasObject = true) => [
   item("[is_pressed(...)]", K.Keyword, {
     insert: "[is_pressed(${1:W})]",
     detail: "condition",
     doc: "Run the command after it only while the key is held. Checked every frame.",
     sort: "0",
   }),
-  item("[is_collided_with(...)]", K.Keyword, {
+  item("[... == ...]", K.Keyword, {
+    insert: "[${1:get_fps()} ${2|" + COMPARISONS + "|} ${3:60}]",
+    detail: "condition",
+    doc: "Run the command after it only while the comparison is true: " +
+      "`==` `!=` `<` `>` `<=` `>=`. Text needs quotes.",
+    sort: "0",
+  }),
+  ...(!hasObject ? [] : [item("[is_collided_with(...)]", K.Keyword, {
     insert: "[is_collided_with($1)]",
     detail: "condition",
     doc: "Run the command after it only while the object's collider overlaps another. " +
       "Give an object name to check only that one.",
     sort: "0",
-  }),
+  })]),
 ];
 
 const valueItems = () => [
@@ -142,18 +154,19 @@ const blockItem = () => item("[[is_pressed(...)]... [is_pressed(...)]...]", K.Sn
   sort: "1",
 });
 
-const conditionItems = () => [
+const conditionItems = (hasObject = true) => [
   item("is_pressed", K.Function, {
     insert: "is_pressed(${1:W})",
     detail: "is_pressed(key)",
     doc: "True while the key is held down. Key names are case-insensitive.",
   }),
-  item("is_collided_with", K.Function, {
+  ...(!hasObject ? [] : [item("is_collided_with", K.Function, {
     insert: "is_collided_with($1)",
     detail: "is_collided_with([object])",
     doc: "True while this object's collider overlaps another object's. " +
       "With a name, only that object counts. Both need `create_collider`.",
-  }),
+  })]),
+  ...valueItems(), // to compare
 ];
 
 const colorItems = () => COLORS.map((c, i) =>
@@ -192,18 +205,20 @@ function stripComment(text) {
 
 /** If this line continues a branch block opened above, the block's text so far; else "". */
 function openBlockAbove(document, lineNumber) {
-  let text = "";
+  const lines = []; // the lines above that start with [ or ], and the one before them
   for (let n = lineNumber - 1; n >= 0; n--) {
     const line = stripComment(document.lineAt(n).text).trim();
-    text = line + " " + text;
-    if (line && !/^[\[\]]/.test(line)) {
-      const m = /^(?:"[^"]+"|[^\s":=]+)\s*:\s*(\[\s*(?:\[|$).*)$/.exec(line);
-      if (!m) return "";
-      const body = maskQuotes(text.slice(line.length - m[1].length));
-      return body.split("[").length > body.split("]").length ? text : "";
-    }
+    if (line) lines.unshift(line);
+    if (line && !/^[\[\]]/.test(line)) break;
   }
-  return "";
+  let open = "";
+  for (const line of lines) {
+    if (open) open += " " + line;
+    else if (/^(?:(?:"[^"]+"|[^\s":=\[]+)\s*:\s*)?\[\s*(?:\[|$)/.test(line)) open = line;
+    const masked = maskQuotes(open);
+    if (masked.split("[").length <= masked.split("]").length) open = ""; // closed again
+  }
+  return open && open + " ";
 }
 
 /** Split on colons outside quotes. */
@@ -300,7 +315,7 @@ async function provide(document, position) {
   if (before === null) return [];
   if (/^\s*($|[\[\]])/.test(before)) {
     const block = openBlockAbove(document, position.line);
-    if (block && !before.trim()) return guardItems(); // a fresh line inside a block
+    if (block && !before.trim()) return guardItems(!/^\[/.test(block)); // a fresh line inside a block
     before = block + before;
   }
 
@@ -312,6 +327,7 @@ async function provide(document, position) {
   const current = parts[seg];
   const first = parts[0];
   const isDef = /^\s*obj\s/.test(first);
+  const noObject = /^\s*(\[|print\s*\()/.test(before); // like [2 == 2]print("Hey!")
 
   // Inside an argument list: axes, constants, or key names.
   const call = openCall(current);
@@ -330,7 +346,16 @@ async function provide(document, position) {
 
   // Inside [ ] before the command: conditions.
   const bare = maskQuotes(current);
-  if (/\[[^\]]*$/.test(bare)) return conditionItems();
+  if (/\[[^\[\]]+$/.test(bare) || /\[$/.test(bare)) {
+    return inQuotes ? [] : conditionItems(!noObject);
+  }
+
+  if (noObject) {
+    if (!/\]\s*\w*$/.test(bare)) return [];
+    const inBlock = /^\s*\[\s*\[/.test(bare);
+    const closed = bare.split("[").length <= bare.split("]").length;
+    return inBlock && closed ? [] : [printItem()];
+  }
 
   // Start of a line.
   if (seg === 0) {
@@ -374,6 +399,7 @@ async function provide(document, position) {
           detail: "location; (0,0) is the top-left",
           sort: "0",
         }),
+        printItem(),
         ...names,
       ];
     }

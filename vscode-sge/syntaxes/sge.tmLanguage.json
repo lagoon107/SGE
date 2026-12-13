@@ -79,6 +79,10 @@
           "match": "[-+*/]"
         },
         {
+          "name": "keyword.operator.comparison.sge",
+          "match": "[=!<>]=|[<>]"
+        },
+        {
           "name": "keyword.operator.assignment.sge",
           "match": "="
         },

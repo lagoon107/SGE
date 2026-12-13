@@ -16,7 +16,7 @@ SGE is a small game engine written in Python. It uses pygame-ce for the window, 
 | `scripts/` | The game scripts. Every `.gs` file here runs, except files that another script imports from. |
 | `scripts/starter.gs` | A blue player moved with WASD, and a red box that prints when the player hits it. |
 | `scripts/fps_counter.gs` | An FPS counter in the top-left corner. |
-| `vscode-sge/` | VS Code extension source and its packaged `.vsix`. Version 0.9.0 is installed. |
+| `vscode-sge/` | VS Code extension source and its packaged `.vsix`. Version 0.10.0 is installed. |
 
 The project is a git repo. `scripts/` is ignored on purpose, so the scripts exist only on this computer.
 
@@ -48,6 +48,8 @@ import "fps_counter" from fps_counter
 | Change text | `set_text(...)` | Text objects only. Worked out again every frame. |
 | Movement | `move(speed, axis, time)` | Pixels per second. A time using `DELTA` means "this frame". |
 | Key check | `[is_pressed(key)]` | Checked every frame. |
+| Comparison | `[get_fps() < 30]` | `==`, `!=`, `<`, `>`, `<=`, `>=`. One per condition. Text only works with `==` and `!=`. |
+| No object | `[2 == 2]print("Hey!")` | Only `print` works without an object. |
 | Branch block | `name:[[cond]command [cond]command]` | One line or several. Branches are independent, not if/else. |
 | Colliders | `create_collider(BOX or CIRCLE, width, height)` | Full sizes, all required. Different width and height make a `CIRCLE` an oval. |
 | Collision check | `[is_collided_with()]` or `[is_collided_with("name")]` | Both objects need a collider. Detects only; objects still pass through each other. |
@@ -70,6 +72,7 @@ import "fps_counter" from fps_counter
 10. **Major bug fixes** in `engine.py` and `grammar.txt` (see Bugs). The extension didn't need changes.
 11. **`bring` renamed to `import`** in the engine, grammar and extension (0.9.0). `bring` no longer works.
 12. **Moved from tkinter to the GPU** (`renderer.py`), to make room for lighting and physics. Expressions are now read once instead of every frame, and collisions only check nearby objects (`ColliderGrid`). The language didn't change.
+13. **Empty objects, comparisons in conditions, and `print` without an object** (extension 0.10.0).
 
 ## Decisions to keep in mind
 
