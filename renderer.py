@@ -401,8 +401,9 @@ class Renderer:
     def remove(self, sprite):
         layer = self.shapes if sprite in self.shapes else self.texts
         layer.remove(sprite)
-        if layer is self.texts and sprite.texture:
+        if sprite.texture and sprite.texture is not self.atlas:
             sprite.texture.release()
+            sprite.texture = None
 
     def store_mask(self, width, height, mask):
         """Put a mask on the GPU. Returns its texture and the area it takes up there."""

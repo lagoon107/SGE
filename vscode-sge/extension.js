@@ -81,6 +81,20 @@ const printItem = () => item("print", K.Method, {
     "the condition becomes true. Works with or without an object.",
 });
 
+const timerItems = () => [
+  item("every", K.Method, {
+    insert: "every(${1:1}, ${2:name()})",
+    detail: "every(seconds, function())",
+    doc: "Call a function again and again. With a condition, it only counts while that's true.",
+  }),
+  item("after", K.Method, {
+    insert: "after(${1:1}, ${2:name()})",
+    detail: "after(seconds, function())",
+    doc: "Call a function once, when the time is up. With a condition, it starts each time " +
+      "that becomes true.",
+  }),
+];
+
 const varItem = () => item("var", K.Keyword, {
   insert: "var ${1:name}:${2:value}",
   detail: "define a variable",
@@ -117,6 +131,7 @@ const commandItems = () => [
     command: RETRIGGER,
   }),
   printItem(),
+  ...timerItems(),
 ];
 
 const COMPARISONS = "==,!=,<,>,<=,>=";
@@ -363,7 +378,7 @@ function functionNames(document, lineNumber) {
   const names = [];
   for (let n = lineNumber - 1; n >= 0; n--) {
     const line = stripComment(document.lineAt(n).text);
-    if (/^\s*(endfunc\s*$|obj\s+\S|import\s+[^\s:])/.test(line)) return null;
+    if (/^\s*endfunc\s*$/.test(line)) return null;
     const variable = /^\s*var\s+(\w+)\s*:/.exec(line);
     if (variable) names.push(variable[1]);
     const start = /^\s*func\s+\w+\s*\((.*)\)/.exec(line);
@@ -432,6 +447,14 @@ async function provide(document, position) {
     ...await definedItems(document, true),
     ...conditionItems(hasObject),
   ];
+  const colon = /^\s*:/.test(before); // :command, which has no object
+  if (colon) {
+    before = before.replace(":", "");
+    if (/^\s*\w*$/.test(before)) {
+      return local ? [...guardItems(), ...await definedItems(document, false), ...commandItems()]
+        : [...guardItems(false), ...await definedItems(document, false), printItem(), ...timerItems()];
+    }
+  }
   const commands = async () => [...await definedItems(document, false),
     ...await changeItems(document), ...commandItems()];
 
@@ -458,6 +481,9 @@ async function provide(document, position) {
         item(n, K.Class, { insert: inQuotes ? n : `"${n}"`, detail: "object" }));
     }
     if (call.name === "create_collider" && call.argIndex === 0) return colliderTypeItems();
+    if (["every", "after"].includes(call.name) && call.argIndex === 1) {
+      return [...await definedItems(document, false), ...commandItems()];
+    }
     if (AXIS_ARG[call.name] === call.argIndex) return axisItems();
     return inQuotes ? [] : values(!noObject && !isDef); // numbers, locations, other arguments
   }
@@ -485,7 +511,7 @@ async function provide(document, position) {
     const closed = bare.split("[").length <= bare.split("]").length;
     if (inBlock && closed) return [];
     return local ? [retItem(), ...await commands(), ...colorItems()]
-      : [...await definedItems(document, false), ...await changeItems(document), printItem()];
+      : [...await definedItems(document, false), ...await changeItems(document), printItem(), ...timerItems()];
   }
 
   // Start of a line.
@@ -503,10 +529,6 @@ async function provide(document, position) {
         });
       });
       if (quoted) return names;
-      if (local) {
-        return [retItem(), varItem(), item("endfunc", K.Keyword, { sort: "0" }),
-          ...guardItems(), ...await commands()];
-      }
       return [
         item("obj", K.Keyword, {
           insert: 'obj "${1:Name}" = ${2:middle}:${3:radius(20)}:${4:red}',
@@ -541,7 +563,8 @@ async function provide(document, position) {
           doc: "It can run commands, and gives a value if it has a `ret`.",
           sort: "0",
         }),
-        printItem(),
+        ...(local ? [retItem(), item("endfunc", K.Keyword, { sort: "0" }), ...guardItems(),
+          ...commandItems()] : [printItem(), ...timerItems()]),
         ...await definedItems(document, false),
         ...await changeItems(document),
         ...names,

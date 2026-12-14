@@ -16,7 +16,7 @@ SGE is a small game engine written in Python. It uses pygame-ce for the window, 
 | `scripts/` | The game scripts. Every `.gs` file here runs, except files that another script imports from. |
 | `scripts/starter.gs` | A blue player moved with WASD, and a red box that prints when the player hits it. |
 | `scripts/fps_counter.gs` | An FPS counter in the top-left corner. |
-| `vscode-sge/` | VS Code extension source and its packaged `.vsix`. Version 0.15.0 is installed. |
+| `vscode-sge/` | VS Code extension source and its packaged `.vsix`. Version 0.16.1 is installed. |
 
 The project is a git repo. `scripts/` is ignored on purpose, so the scripts exist only on this computer.
 
@@ -51,10 +51,11 @@ import "fps_counter" from fps_counter
 | Mouse button check | `[is_mb_pressed(LMB)]` | `LMB`, `MMB` or `RMB`, with or without quotes. |
 | Position | `x("player")`, `y("player")` | Where the object is now, measured like its location. |
 | Comparison | `[get_fps() < 30]` | `==`, `!=`, `<`, `>`, `<=`, `>=`. Text only works with `==` and `!=`. |
-| No object | `[2 == 2]print("Hey!")` | Only `print` and changing a variable work without an object. |
+| No object | `:every(2, spawn())`, `:print("Hey!")` | The user wants the `:`; it also works without it. Works for anything that isn't about an object: `print`, timers, changing variables and your own functions. |
 | Variable | `var pressed:is_pressed(A)` | Worked out each time it's used, so it's always current. |
 | Change a variable | `[is_pressed(A)]score:score + 1` | Once each time the condition becomes true; every frame if the value uses `DELTA`. |
-| Function | `func add(a, b)` / `ret a + b` / `endfunc` | With `ret` it gives a value; without, it only runs commands. |
+| Function | `func add(a, b)` / `ret a + b` / `endfunc` | With `ret` it gives a value; without, it only runs commands. The body can have anything a script can, including `obj`. |
+| Timers | `:every(2, spawn())`, `"player":after(0.5, fire())` | Repeating and one-time. Can be used on an object and with a condition. |
 | Branch block | `name:[[cond]command [cond]command]` | One line or several. Branches are independent, not if/else. |
 | Colliders | `create_collider(BOX or CIRCLE, width, height)` | Full sizes, all required. Different width and height make a `CIRCLE` an oval. |
 | Collision check | `[is_collided_with()]` or `[is_collided_with("name")]` | Both objects need a collider. Detects only; objects still pass through each other. |
@@ -84,6 +85,7 @@ import "fps_counter" from fps_counter
 17. **Functions that give a value can be called as commands and have side effects** (extension 0.13.1), at the user's request. While a command is only being checked at load (`checking()`), they skip their commands.
 18. **`is_mb_pressed()`** for mouse buttons (extension 0.14.0).
 19. **`x()` and `y()`** give an object's position (extension 0.15.0).
+20. **Functions can contain any statement, and timers** `:every()` and `:after()` (extension 0.16.0). Objects made by functions are kept in `SPAWNED`, so several can share a name. The user chose separate objects per call, removed once off screen.
 
 ## Decisions to keep in mind
 
@@ -165,5 +167,6 @@ Discussed but not asked for:
 
 - Lighting and physics (the user plans to add both).
 - Make colliders block movement.
+- Let scripts remove an object, like a projectile that hits something. Leaving the screen is the only way now.
 - Add a font size option for text.
 - Speed up updates further if games need more than about 1000 moving objects.

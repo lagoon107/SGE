@@ -1,6 +1,8 @@
 # Python cache
 __pycache__/
 
+.claude/
+
 # Virtual environments
 .venv/
 venv/

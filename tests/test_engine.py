@@ -58,9 +58,7 @@ class EngineTest(unittest.TestCase):
         engine.CONSTANTS["DELTA"] = dt
         with contextlib.redirect_stderr(errors), contextlib.redirect_stdout(self.out):
             for _ in range(count):
-                for obj in engine.OBJECTS.values():
-                    obj.update(dt)
-                engine.NO_OBJECT_COMMANDS.update_shared()
+                engine.update_objects(dt)
         return errors.getvalue().strip()
 
     def obj(self, name):
@@ -349,6 +347,108 @@ class Definitions(EngineTest):
         self.frames()
         self.assertEqual(self.out.getvalue(), "w\n")
 
+    FIRE = ('obj "player" = (100,100):radius(20):red\nfunc fire(speed)\n'
+            '    obj "shot" = (x("player"), y("player")):radius(5):\n    "shot":red\n'
+            '    "shot":create_collider(CIRCLE, 10, 10)\n    "shot":move(speed, x, FOREVER)\n'
+            'endfunc\n"player":move(50, y, DELTA)\n')
+
+    def test_functions_that_make_objects(self):
+        self.assertEqual(self.load(
+            self.FIRE + '"player":[is_mb_pressed(LMB)]fire(400)\nobj wall = (300,100)::\n'
+            "wall:create_collider(BOX, 20, 2000)\nvar hits:0\n"
+            "wall:[is_collided_with(shot)]hits:hits + 1"), "")
+        self.assertEqual(engine.SPAWNED, {})
+        for _ in range(2):
+            engine.PRESSED.add("lmb")
+            self.assertEqual(self.frames(5, dt=0.1), "")  # only one per click
+            engine.PRESSED.clear()
+            self.frames(1, dt=0.1)
+        shots = engine.SPAWNED["shot"]
+        self.assertEqual([s.color for s in shots], ["red", "red"])
+        self.assertEqual(round(engine.position("x", None, [engine.Code("shot")])), 300)
+        self.assertEqual([round(s.y) for s in shots], [95, 125])  # each starts at the player
+        self.frames(30, dt=0.1)
+        self.assertEqual((shots, len(self.renderer.shapes), engine.VARIABLES["hits"].code.value()),
+                         ([], 1, 2))
+        self.assertEqual(list(engine.GRID.places), [self.obj("wall")])
+
+    def test_function_bodies_can_do_anything(self):
+        self.assertEqual(self.load({
+            "a": "var n:0\nobj p = (0,0):radius(3):\nfunc scene(left, shade, who)\n"
+                 "var gap:10\n(left, 5):rect(4, 4):shade\n"
+                 "obj w = (left + gap, 50):rect(4, 4):shade\n"
+                 "w:[\n[x(w) > 60]blue\n]\nwho:green\n"
+                 "obj p = (7,7):radius(3):\nimport q from b\nq:red\nn:n + 1\nendfunc\n"
+                 "scene(20, red, p)\nscene(100, lime, p)\n",
+            "b": "obj q = (9,9)::\nprint(no)"}),
+            "a.gs:13: an empty object has nothing to color")
+        self.assertEqual((self.pixel(20, 5), self.pixel(100, 5)), ((255, 0, 0), (0, 255, 0)))
+        self.assertEqual(self.frames(), "")
+        self.assertEqual([w.color for w in engine.SPAWNED["w"]], ["red", "blue"])
+        self.assertEqual((self.obj("p").color, self.obj("p").x), ("green", 4))
+        self.assertEqual((engine.VARIABLES["n"].code.value(), self.out.getvalue()), (2, ""))
+
+    def test_functions_command_other_objects(self):
+        self.assertEqual(self.load(
+            "obj a = (0,0)::\nobj b = (0,50)::\nfunc go(who, speed)\nwho:move(speed, x, DELTA)\n"
+            '"b":[x("b") > 15]print(far)\nendfunc\na:[is_pressed(W)]go(b, 100)'), "")
+        self.frames(2, dt=0.1)
+        self.assertEqual(self.obj("b").x, 0)
+        engine.PRESSED.add("w")
+        self.assertEqual(self.frames(3, dt=0.1), "")
+        self.assertEqual((self.obj("a").x, round(self.obj("b").x)), (0, 30))
+        self.assertEqual(self.out.getvalue(), "far\n")
+
+    def test_redefining_the_caller(self):
+        self.assertEqual(self.load(
+            "obj p = (0,0):radius(3):red\nfunc reset()\nobj p = (50,50):radius(3):\nendfunc\n"
+            "p:create_collider(BOX, 6, 6)\np:move(100, x, FOREVER)\np:[x(p) > 100]reset()"), "")
+        self.assertEqual(self.frames(30, dt=0.1), "")
+        self.assertEqual((len(self.renderer.shapes), len(engine.GRID.places), engine.SPAWNED),
+                         (1, 1, {}))
+        self.assertTrue(50 <= engine.position("x", None, [engine.Code("p")]) <= 110)
+
+    def test_timers(self):
+        self.assertEqual(self.load(
+            "var n:0\nvar held:0\nfunc tick()\nn:n + 1\nendfunc\nfunc hold()\nheld:held + 1\n"
+            'endfunc\nevery(0.5, tick())\nafter(1, print("once, yes"))\n'
+            "obj p = (0,0):radius(3):\np:[is_pressed(A)]every(0.2, hold())\n"
+            "p:[is_pressed(B)]after(0.3, move(10, x, 1))\np:after(0.2, red)\n"),
+            "a.gs:14: after needs (seconds, function())")
+        self.frames(21, dt=0.1)
+        self.assertEqual((engine.VARIABLES["n"].code.value(), self.out.getvalue()),
+                         (4, "once, yes\n"))
+        engine.PRESSED.update({"a", "b"})
+        self.assertEqual(self.frames(20, dt=0.1), "")
+        self.assertEqual(engine.VARIABLES["held"].code.value(), 10)
+        self.assertAlmostEqual(self.obj("p").x, 7)
+        self.assertEqual(len(self.obj("p").timers), 1)
+        for script, message in {"every(0, print(a))": "every needs at least 0.01 seconds",
+                                "after(1, nope())": "unknown function: nope",
+                                "after(1, move(1, x, 1))":
+                                    "move() needs an object, like name:move()"}.items():
+            self.assertLoadError(script, "a.gs:1: " + message)
+
+    def test_commands_that_start_with_a_colon(self):
+        self.assertEqual(self.load(
+            "var n:0\nfunc tick()\n:n:n + 1\n:print(n)\nendfunc\n:every(0.5, tick())\n"
+            ":[1 == 1]print(b)\n:[\n[2 == 2]print(c)\n]\n: print(a)"), "")
+        self.frames(10, dt=0.1)
+        self.assertEqual(self.out.getvalue(), "a\nb\nc\n1\n2\n")
+        self.assertLoadError(":move(1, x, 1)", "a.gs:1: move() needs an object, like name:move()")
+
+    def test_timers_that_make_objects(self):
+        self.assertEqual(self.load(self.FIRE + "every(0.5, fire(100))"), "")
+        self.assertEqual(self.frames(21, dt=0.1), "")
+        self.assertEqual(len(engine.SPAWNED["shot"]), 4)
+
+    def test_errors_in_functions_that_make_objects(self):
+        self.assertEqual(self.load(
+            "func f()\nobj s = (9,9):radius(5):\ns:move(0, 3, FOREVER)\ns:red\nendfunc\n"
+            "every(0.1, f())"), "")
+        self.assertEqual(self.frames(3, dt=0.1), "a.gs:3: move needs (speed, x|y, time)")
+        self.assertEqual([s.color for s in engine.SPAWNED["s"]], ["red"] * 3)
+
     def test_positions(self):
         self.assertEqual(self.load(
             'obj t = (0,0):text(""):\nt:set_text(x("late") + "," + y(late))\n'
@@ -450,7 +550,7 @@ class Definitions(EngineTest):
             "ret 5": "1: ret only works inside a func",
             func % "ret": "2: ret needs a value",
             func % "ret b": "2: unknown variable: b (text needs quotes)",
-            func % "p:red": "2: a func can't name an object; it works on the one it's called for",
+            func % "p:red" + "\nf(1)": '4: no object named "p"',
             self.ADD + "print(add(1))": "4: add needs (a, b)",
             self.ADD + "print(add())": "4: add needs (a, b)",
             self.ADD + "print(add(1, ))": "4: add needs (a, b)",
